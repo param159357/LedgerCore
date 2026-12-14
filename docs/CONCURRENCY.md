@@ -1,0 +1,65 @@
+# LedgerCore — Concurrency (first draft, Day 1)
+
+> First draft from master plan C5 and C7. Days 4 and 5 implement it, prove it with Testcontainers tests, and update this document with the real results.
+
+## The problem
+
+Two requests that touch the same account at the same moment must behave as if they ran one after the other. Example from the spec: an account holds ₹10,000 and two ₹7,000 withdrawals arrive together. **Exactly one may succeed, and the balance must never go negative.**
+
+Without locking, both requests read ₹10,000, both pass the balance check, and both debit (a lost update).
+
+## Isolation level and locks (D14)
+
+- **READ COMMITTED** (PostgreSQL's default) + **explicit pessimistic row locks**:
+  ```sql
+  SELECT id, status, balance_paise, allow_negative, currency
+    FROM accounts
+   WHERE id IN (:source, :destination)
+   ORDER BY id
+     FOR UPDATE;
+  ```
+- The second request waits on the row lock until the first commits, then reads the **new** balance and is rejected cleanly (`422 INSUFFICIENT_FUNDS`).
+- Backstop: `CHECK (allow_negative OR balance_paise >= 0)` fails with `23514` if the application check were ever wrong.
+- **Why not SERIALIZABLE?** Also correct, but conflicting transactions abort with `40001` and must be retried. Pessimistic locks make the hot path wait instead of fail, so behaviour is deterministic. Taught on Day 4.
+
+## Lock ordering prevents deadlocks (C5)
+
+- Transfer A→B and transfer B→A, each locking "source first", can deadlock: each holds one row and waits for the other.
+- Fix: **lock every involved account in one statement, ordered by `id`.** Both transactions then lock in the same order; one simply waits.
+- System accounts (`SYS_FUNDING`, `SYS_PAYOUT`) are always in the lock set. The balance trigger updates rows in leg order (DEBIT then CREDIT), which is not id order, but because the `FOR UPDATE` locks are already held, the trigger's updates never wait.
+- The C6.1 transaction trigger also takes `FOR NO KEY UPDATE` locks in id order: a no-op on the app path, a guard for any path that bypasses the service.
+
+## Deadlock and serialization retries
+
+- A non-transactional **facade** calls the `@Transactional` service and retries the **whole** transaction on SQLSTATE `40P01` (deadlock) or `40001` (serialization failure): max 3 attempts, exponential backoff with jitter.
+- Retrying *inside* a transaction is impossible: after an error PostgreSQL aborts the transaction.
+- Safe because idempotency is part of the same transaction: an attempt that rolled back left nothing behind.
+
+## Lock wait cap
+
+- Every pooled connection runs `SET lock_timeout = '5s'` (Hikari `connection-init-sql`). **Implemented and tested on Day 1** (`ApplicationContextIT.lockTimeoutIsSetOnEveryPooledConnection`).
+- A timeout (`55P03`) is **not** retried in-process: it returns `503 LOCK_TIMEOUT`, or `409 IDEMPOTENCY_REQUEST_IN_PROGRESS` while waiting on the idempotency insert. Clients retry with the same key.
+
+## Idempotency under concurrency (C7)
+
+All in the **same** DB transaction as the posting:
+
+1. `INSERT INTO idempotency_records (...) VALUES (..., 'IN_PROGRESS', ...) ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING id`
+2. Row returned → first request: post, then complete the record (201 + body, or the 422 rejection) and commit.
+3. No row → the key exists: different `request_hash` → `409 IDEMPOTENCY_KEY_REUSED`; COMPLETED → replay the stored response with `Idempotent-Replayed: true`.
+4. **Concurrent duplicate:** request #2's insert waits on the unique index until #1 finishes. If #1 commits, #2 replays; if #1 rolls back, #2 becomes the first request. Capped by `lock_timeout` → 409 in progress.
+
+Second permanent guard: `UNIQUE (initiated_by_user_id, idempotency_key)` on `transactions`. Redis is **not** involved.
+
+## Known contention limitation
+
+Every deposit locks `SYS_FUNDING` and every withdrawal locks `SYS_PAYOUT`, so these run one at a time on one row each. Correctness is unaffected; throughput is measured on Day 10. Possible later mitigations (not built): several funding/payout sub-accounts, or deriving system balances from the journal.
+
+## Tests that will prove this
+
+| Test | Day | Proves |
+|---|---|---|
+| `ConcurrentWithdrawalIT` | 4 | 2 × ₹7,000 on ₹10,000 → exactly one succeeds; balance ≥ 0 (start gate with `CountDownLatch`, repeated) |
+| opposite-direction transfer test | 4–5 | A→B and B→A in parallel → no deadlock, totals conserved |
+| `IdempotencyConcurrencyIT` | 5 | 20 concurrent same-key requests → one transaction; lock timeout → 409 |
+| `BalanceCheckSnapshotIT` | 6 | check during 20 concurrent transfers → 0 false discrepancies |

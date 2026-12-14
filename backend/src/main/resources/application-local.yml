@@ -1,0 +1,27 @@
+# Local development profile: run from backend/ with
+#   ./mvnw spring-boot:run -Dspring-boot.run.profiles=local
+# against `docker compose up -d postgres redis` started from the repo root.
+spring:
+  config:
+    # Reads the repo-root .env (gitignored) so the same values serve Docker Compose and the app.
+    # Spring reads it as a .properties file; it is optional so the app can also run on plain env vars.
+    import: optional:file:../.env[.properties]
+
+  # Outside Docker the services are reached through their published ports on localhost.
+  datasource:
+    url: jdbc:postgresql://localhost:${POSTGRES_HOST_PORT:5432}/${POSTGRES_DB:ledgercore}
+  data:
+    redis:
+      host: localhost
+      port: ${REDIS_HOST_PORT:6379}
+
+management:
+  endpoint:
+    health:
+      show-details: always
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
