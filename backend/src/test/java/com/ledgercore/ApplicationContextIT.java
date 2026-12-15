@@ -23,7 +23,7 @@ import com.ledgercore.support.IntegrationTestBase;
 /**
  * Day 1 foundation checks against real PostgreSQL 16 in Testcontainers:
  * the context starts, Flyway runs as the owner, the application runs as the restricted app role,
- * health is UP, and the temporary security config denies everything else.
+ * health is UP and public, and everything else needs a token.
  */
 @AutoConfigureMockMvc
 class ApplicationContextIT extends IntegrationTestBase {
@@ -84,9 +84,17 @@ class ApplicationContextIT extends IntegrationTestBase {
     }
 
     @Test
-    void everythingElseIsDeniedByTheTemporarySecurityConfig() throws Exception {
-        mockMvc.perform(get("/api/v1/accounts")).andExpect(status().isForbidden());
-        mockMvc.perform(get("/actuator/metrics")).andExpect(status().isForbidden());
+    void protectedEndpointsRequireAToken() throws Exception {
+        mockMvc.perform(get("/api/v1/accounts")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/actuator/metrics")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/actuator/prometheus")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void flywayAppliedTheDay2Migrations() {
+        assertThat(jdbc.queryForList(
+                "SELECT to_regclass('public.users')::text UNION ALL SELECT to_regclass('public.accounts')::text",
+                String.class)).containsExactly("users", "accounts");
     }
 
     private Boolean hasSchemaPrivilege(String role, String privilege) {

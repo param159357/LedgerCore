@@ -92,6 +92,28 @@ Each entry: the decision, why, the trade-off we accept, and what was rejected.
 
 ---
 
+### D18 — Account status lifecycle (Day 2)
+- **Decision:** `ACTIVE ⇄ FROZEN`, and `ACTIVE/FROZEN → CLOSED`. CLOSED is final (422 `ACCOUNT_CLOSED`), and only a zero-balance account can be closed (422 `ACCOUNT_BALANCE_NOT_ZERO`). Setting the current status again is a no-op. SYSTEM accounts can't change status (422 `SYSTEM_ACCOUNT_IMMUTABLE`, and `LC008` in the database).
+- **Why:** the plan lists the three statuses but not the transitions. Closing an account with money in it would strand funds that only a migration could move; reopening a closed account breaks the meaning of "closed" in banking.
+- **Trade-off:** a mistaken close can't be undone through the API. Acceptable for v1; a support process would open a new account.
+
+## Day 2 implementation decisions
+
+| Date | Decision | Reason |
+|---|---|---|
+| 2026-12-15 | Account integrity trigger (C6.3a, `LC008`) is in **V2**, not V3 | It guards the `accounts` table that V2 creates, and the Day 2 column grants assume it. V3 stays about the ledger. |
+| 2026-12-15 | `LEDGERCORE_JWT_SECRET` must be **Base64** and decode to ≥ 32 bytes | One unambiguous format (`openssl rand -base64 32`). A raw-text fallback would hide weak secrets; the placeholder in `.env.example` is rejected at startup. |
+| 2026-12-15 | BCrypt work factor 12 (`ledgercore.security.bcrypt-strength`), 4 in tests | 12 ≈ a few hundred ms per hash on a laptop: slow for attackers, fine for login. Tests only need correctness. |
+| 2026-12-15 | Passwords: 10–72 characters **and** ≤ 72 bytes in UTF-8 | BCrypt ignores bytes after 72; Spring Security 6.3+ rejects longer inputs. |
+| 2026-12-15 | Login for an unknown email still runs a BCrypt comparison (against a dummy hash) | Same response **and** similar timing for unknown email, wrong password and disabled user: no user enumeration by timing. |
+| 2026-12-15 | The JWT decoder accepts only HS256, requires `iss=ledgercore`, `sub` and `role` | Blocks `alg: none` and algorithm-switching tokens; a token without a role can't be authorised. |
+| 2026-12-15 | URL rules: `/api/v1/admin/**` → ADMIN; `/api/v1/accounts/**` → USER; other `/api/v1/**` → authenticated; `/actuator/**` except health → ADMIN; everything else denied | Coarse role checks at the edge; ownership in `AccountAccessService`. Admins have no customer accounts (the DB trigger agrees). Actuator access is revisited on Day 10. |
+| 2026-12-15 | 401/403 from the filter chain are written as ProblemDetail by `ProblemDetailSecurityHandler` | Security errors happen before any controller, so `GlobalExceptionHandler` can't format them. |
+| 2026-12-15 | Admin bootstrap takes a PostgreSQL advisory lock and refuses an email already used by a regular user | Two instances starting together can't create two admins; promoting an existing user silently would be surprising. |
+| 2026-12-15 | Account creation retries a number collision in a **new** transaction (up to 5 times) | After a unique violation PostgreSQL aborts the transaction, so a retry inside it can't work. |
+| 2026-12-15 | Controllers rely on Spring MVC's built-in method validation (no class-level `@Validated`) | `@Validated` switches to AOP validation, whose `ConstraintViolationException` became a 500; the built-in path returns 400. Found by `AccountIT.malformedIdOrPagingReturns400`. |
+| 2026-12-15 | Lists return a `PageResponse` record, not Spring's `Page` | Stable JSON shape; `PageImpl`'s serialised form is an implementation detail. Sort order is fixed (newest first) so clients can't sort on arbitrary properties. |
+
 ## Day 1 implementation decisions
 
 | Date | Decision | Reason |

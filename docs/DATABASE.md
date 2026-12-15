@@ -39,17 +39,20 @@ erDiagram
 
 ## Tables
 
-### `users` (Day 2, V1)
+### `users` (Day 2, V1) — implemented
 - **Why:** identity and authorization.
 - **Keys/constraints:** unique index on `lower(email)` (case-insensitive uniqueness); `role CHECK IN ('USER','ADMIN')` default `USER` (D5).
 - **Grants:** the app role may INSERT only `(id, email, password_hash, full_name, created_at)`, so it can never create an ADMIN or a disabled user through SQL. Admins come only from the owner-credential bootstrap.
 
-### `accounts` (Day 2, V2)
+### `accounts` (Day 2, V2) — implemented
 - **Why:** customer and system accounts plus the balance projection (D7).
 - **Constraints:** `currency = 'INR'`; `status IN (ACTIVE, FROZEN, CLOSED)`; `CHECK (allow_negative OR balance_paise >= 0)`; CUSTOMER rows must have an owner and no system code, SYSTEM rows the opposite; only SYSTEM rows may allow negative balances.
 - **Index:** `(owner_user_id)` for "my accounts".
 - **Protection:** `balance_paise` changes only through the journal trigger; app role INSERT limited to `(id, account_number, owner_user_id, currency, version, created_at, updated_at)`, UPDATE only `(status, updated_at, version)`; trigger `ledger_guard_account_integrity` (`LC008`).
-- **Seed:** `SYS_FUNDING`, `SYS_PAYOUT` (D2).
+- **Seed:** `SYS_FUNDING` (`SYS-FUNDING`), `SYS_PAYOUT` (`SYS-PAYOUT`), both `allow_negative = true` (D2).
+- **Day 2 note:** the integrity trigger `ledger_guard_account_integrity` ships in V2 (not V3), because it protects the table V2 creates and the Day 2 grants rely on it. The balance guard (`LC006`) and balance trigger come with the journal in V3.
+- **Java mapping:** `Account` maps `type`, `system_code`, `allow_negative`, `status`, `balance_paise` as `insertable = false` (and all but `status`, `updated_at`, `version` as `updatable = false`), so Hibernate's SQL matches the grants exactly. `version` is a JPA `@Version` (optimistic locking on status changes).
+- **Tests:** `AccountDatabaseRulesIT` (raw SQL as `ledgercore_app`: `42501` on balance update / protected-column insert / DELETE / TRUNCATE / ADMIN insert; `LC008` for ADMIN, disabled or unknown owner and for a SYSTEM status change).
 
 ### `transactions` (Day 3, V3) — append-only
 - **Why:** one row per posted money movement.
@@ -129,7 +132,7 @@ Every migration ends with explicit `GRANT ... TO ${appRole}`. **Never edit an ap
 | LC005 | leg doesn't match its transaction | 500 |
 | LC006 | direct change to `balance_paise` | 500 |
 | LC007 | idempotency record committed while not COMPLETED | 500 |
-| LC008 | account integrity (SYSTEM account / owner rules) | 500 |
+| LC008 | account integrity (SYSTEM account / owner rules) | 500 (the service checks first: 422 `SYSTEM_ACCOUNT_IMMUTABLE` / `USER_NOT_ELIGIBLE`) |
 | LC009 | account not ACTIVE | 422 `ACCOUNT_NOT_ACTIVE` |
 | 23505 on `reverses_transaction_id` | already reversed | 409 `ALREADY_REVERSED` |
 | 23514 on balance CHECK | overdraft past the app check | 422 `INSUFFICIENT_FUNDS` |

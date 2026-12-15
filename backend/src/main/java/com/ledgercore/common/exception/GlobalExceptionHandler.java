@@ -7,6 +7,7 @@ import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -36,6 +37,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     static final String VALIDATION_FAILED = "VALIDATION_FAILED";
     static final String INTERNAL_ERROR = "INTERNAL_ERROR";
+    static final String CONCURRENT_MODIFICATION = "CONCURRENT_MODIFICATION";
 
     /** Our own expected errors: 404, 409, 422. Their messages are written to be client-safe. */
     @ExceptionHandler(ApiException.class)
@@ -44,6 +46,19 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         problem.setProperty("code", ex.getCode());
         problem.setProperty("traceId", traceId());
         return ResponseEntity.status(ex.getStatus()).body(problem);
+    }
+
+    /**
+     * Optimistic lock failure ({@code @Version}): someone else changed the row since we read it.
+     * Safe for the client to re-read and retry.
+     */
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    public ResponseEntity<ProblemDetail> handleOptimisticLock(OptimisticLockingFailureException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT, "The resource was modified concurrently. Reload it and try again.");
+        problem.setProperty("code", CONCURRENT_MODIFICATION);
+        problem.setProperty("traceId", traceId());
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
     }
 
     /** Anything unexpected → generic 500. The real cause goes to the log, never to the client. */

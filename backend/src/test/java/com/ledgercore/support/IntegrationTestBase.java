@@ -57,11 +57,37 @@ public abstract class IntegrationTestBase {
         // Redis is not part of the Day 1–7 test setup (its Testcontainer arrives on Day 8),
         // so keep its health indicator out of /actuator/health in tests.
         registry.add("management.health.redis.enabled", () -> "false");
+        // A fresh random 256-bit JWT key per test JVM; never a committed secret.
+        registry.add("ledgercore.jwt.secret", () -> JWT_SECRET);
+        // BCrypt work factor 4 (the minimum) keeps registration fast in tests; production uses 12.
+        registry.add("ledgercore.security.bcrypt-strength", () -> "4");
+    }
+
+    /** Base64 HS256 key used by the application under test (tests can forge tokens with it). */
+    protected static final String JWT_SECRET = randomBase64Key();
+
+    private static String randomBase64Key() {
+        byte[] key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        return java.util.Base64.getEncoder().encodeToString(key);
     }
 
     /** Raw connection as the application role: proves what the app's own privileges allow. */
     protected static DataSource appDataSource() {
         return dataSource(APP_ROLE, APP_PASSWORD);
+    }
+
+    /** JDBC URL of the shared test database. */
+    protected static String jdbcUrl() {
+        return POSTGRES.getJdbcUrl();
+    }
+
+    protected static String ownerPassword() {
+        return OWNER_PASSWORD;
+    }
+
+    protected static String appPassword() {
+        return APP_PASSWORD;
     }
 
     /** Raw connection as the schema owner (Flyway's role, and the admin bootstrap from Day 2). */

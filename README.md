@@ -8,7 +8,7 @@ The master plan is [`LEDGERCORE_MASTER_PLAN_FINAL.md`](LEDGERCORE_MASTER_PLAN_FI
 
 ## Status
 
-Day 1 of 10: architecture, design and the project foundation. The service starts, connects to PostgreSQL through Flyway with separate owner and app database roles, and exposes `/actuator/health`. Business endpoints arrive from Day 2.
+Day 2 of 10: authentication and accounts. Users register and log in (BCrypt + HS256 JWT), open INR accounts and read their own accounts and balances; admins list accounts and change their status. The database itself enforces what the app role may write (column-level grants and an integrity trigger). Money movement arrives from Day 3.
 
 ## Stack
 
@@ -42,7 +42,13 @@ Java 21 · Spring Boot 4.2 · Spring Data JPA / Hibernate · Spring Security (JW
 4. Check it:
    ```bash
    curl http://localhost:8080/actuator/health        # {"status":"UP",...}
+   curl -H 'Content-Type: application/json' -d '{"email":"me@example.com","password":"correct-horse-battery","fullName":"Me"}' \
+        http://localhost:8080/api/v1/auth/register    # 201
+   curl -H 'Content-Type: application/json' -d '{"email":"me@example.com","password":"correct-horse-battery"}' \
+        http://localhost:8080/api/v1/auth/login       # {"accessToken":"…"}
    ```
+   `LEDGERCORE_JWT_SECRET` must be Base64 of at least 32 random bytes (`openssl rand -base64 32`), or startup fails.
+   To get an admin, set `LEDGERCORE_BOOTSTRAP_ADMIN_EMAIL` and `LEDGERCORE_BOOTSTRAP_ADMIN_PASSWORD` (10+ chars) before starting; it is created once, with the owner credentials.
    Swagger UI: <http://localhost:8080/swagger-ui.html> (local profile only).
 
 ## Tests
@@ -67,7 +73,9 @@ See [`.env.example`](.env.example). The application fails at startup if `LEDGERC
 | `SPRING_DATASOURCE_URL` | JDBC URL (the local profile uses `localhost`) |
 | `REDIS_HOST`, `REDIS_PORT` | Redis connection |
 | `POSTGRES_HOST_PORT`, `REDIS_HOST_PORT` | Host ports published by Compose (change if 5432/6379 are taken) |
-| `LEDGERCORE_JWT_SECRET`, `LEDGERCORE_JWT_TTL_MINUTES` | JWT signing (Day 2) |
+| `LEDGERCORE_JWT_SECRET`, `LEDGERCORE_JWT_TTL_MINUTES` | HS256 key (Base64, ≥ 32 bytes, required) and token lifetime (1–60 min, default 15) |
+| `LEDGERCORE_BOOTSTRAP_ADMIN_EMAIL` / `_PASSWORD` | Optional first ADMIN, created once at startup |
+| `LEDGERCORE_CORS_ALLOWED_ORIGINS` | Browser origins allowed to call `/api/**` (the dashboard) |
 | others | CORS, admin bootstrap, limits, trusted proxies, outbox (later days) |
 
 ## Repository layout
@@ -80,5 +88,9 @@ See [`.env.example`](.env.example). The application fails at startup if `LEDGERC
 ├── docker/postgres-init/01-roles.sh  creates owner + app DB roles
 ├── docs/                             ARCHITECTURE, DECISIONS, DATABASE, API, CONCURRENCY, FAILURE_ANALYSIS
 └── backend/                          Spring Boot service (com.ledgercore)
-    └── src/main/java/com/ledgercore/common   errors, Money, security config
+    └── src/main/java/com/ledgercore
+        ├── auth/       register, login, /me; security/: JWT, SecurityConfig, admin bootstrap
+        ├── user/       User entity, Role
+        ├── account/    accounts, ownership checks, admin account endpoints
+        └── common/     errors, Money, SQL error helpers, paging, OpenAPI
 ```

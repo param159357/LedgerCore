@@ -2,7 +2,9 @@
 
 All endpoints are under `/api/v1`, use JSON, and exchange money only as integer **`amountPaise`** (₹1 = 100 paise). Lists are paginated with `page` and `size` (max 100).
 
-> Status after Day 1: none of these endpoints exist yet. The temporary security config returns **403** for every path except `/actuator/health`, Swagger UI (local profile) and `/error`. Endpoints are implemented on the days shown.
+> Status after Day 2: the **auth** and **account** endpoints marked Day 2 are implemented. Everything else under `/api/v1` needs a valid bearer token; unknown paths are denied. Other endpoints arrive on the days shown.
+
+**Authentication:** `Authorization: Bearer <accessToken>` from `POST /auth/login`. HS256 JWT with claims `iss=ledgercore`, `sub` (user UUID), `role`, `iat`, `exp` (15 min default). The user identity is always taken from the token, never from the request body or query.
 
 ## Endpoints
 
@@ -21,7 +23,7 @@ All endpoints are under `/api/v1`, use JSON, and exchange money only as integer 
 | GET | `/transactions/{id}` | USER (party) / ADMIN | includes journal entries | 4 |
 | POST | `/admin/deposits` | ADMIN | `Idempotency-Key`; fund a customer account from SYS_FUNDING | 3–5 |
 | POST | `/admin/transactions/{id}/reversal` | ADMIN | `Idempotency-Key`; `{reason}`; 409 if already reversed; 422 if a customer balance would go negative | 6 |
-| PATCH | `/admin/accounts/{id}/status` | ADMIN | ACTIVE/FROZEN/CLOSED; audited; SYSTEM accounts → 422 | 2 |
+| PATCH | `/admin/accounts/{id}/status` | ADMIN | ACTIVE/FROZEN/CLOSED; SYSTEM accounts → 422 `SYSTEM_ACCOUNT_IMMUTABLE`; CLOSED is final (`ACCOUNT_CLOSED`) and needs balance 0 (`ACCOUNT_BALANCE_NOT_ZERO`); audit row from Day 3 | 2 |
 | GET | `/admin/overview` | ADMIN | totals: accounts, users, volume, transactions today, open risk events, last balance check, `failedOutboxEvents` | 6–8 |
 | GET | `/admin/accounts` | ADMIN | filter by status/type | 2 |
 | GET | `/admin/transactions` | ADMIN | filter by type, date range, account | 4 |
@@ -33,7 +35,7 @@ All endpoints are under `/api/v1`, use JSON, and exchange money only as integer 
 | GET | `/admin/risk-events` | ADMIN | filter by status, rule, user | 8 |
 | PATCH | `/admin/risk-events/{id}` | ADMIN | `{status: REVIEWED or DISMISSED, note}` | 8 |
 
-Operational (not under `/api/v1`): `GET /actuator/health` (public), `/swagger-ui.html` and `/v3/api-docs` (local profile only).
+Operational (not under `/api/v1`): `GET /actuator/health` (public), `/actuator/metrics` and `/actuator/prometheus` (ADMIN token, until Day 10), `/swagger-ui.html` and `/v3/api-docs` (local profile only; use **Authorize** to paste a token).
 
 ## Status codes
 
@@ -89,6 +91,33 @@ Every error is an RFC 7807 `ProblemDetail` (`Content-Type: application/problem+j
 ```
 
 Framework errors (malformed JSON, unsupported media type, unknown path) use the same shape, with `code` set to the HTTP status name (e.g. `BAD_REQUEST`).
+
+## Day 2 examples (implemented)
+
+```http
+POST /api/v1/auth/register
+{"email": "asha@example.com", "password": "correct-horse-battery", "fullName": "Asha Rao"}
+→ 201 {"id": "5374c92f-…", "email": "asha@example.com", "fullName": "Asha Rao", "role": "USER", "createdAt": "…"}
+→ 409 {"code": "EMAIL_ALREADY_REGISTERED", …}   (same email in any letter case)
+→ 400 {"code": "VALIDATION_FAILED", "errors": [{"field": "password", "message": "size must be between 10 and 72"}], …}
+
+POST /api/v1/auth/login
+{"email": "asha@example.com", "password": "correct-horse-battery"}
+→ 200 {"accessToken": "eyJ…", "tokenType": "Bearer", "expiresIn": 900}
+→ 401 {"code": "INVALID_CREDENTIALS", "detail": "Invalid email or password.", …}  (unknown email, wrong password and disabled user all look the same)
+
+POST /api/v1/accounts                       (USER token, no body)
+→ 201 {"id": "d8bc725c-…", "accountNumber": "LC4009305698", "currency": "INR", "status": "ACTIVE", "balancePaise": 0, "createdAt": "…"}
+
+GET /api/v1/accounts?page=0&size=20         → 200 {"content": […], "page": 0, "size": 20, "totalElements": 1, "totalPages": 1}
+GET /api/v1/accounts/{id}/balance           → 200 {"accountId": "…", "accountNumber": "LC…", "currency": "INR", "balancePaise": 0, "balanceFormatted": "₹0.00"}
+GET /api/v1/accounts/{someone-else's id}    → 404 {"code": "RESOURCE_NOT_FOUND", "detail": "Account not found."}
+
+GET /api/v1/admin/accounts?status=FROZEN&type=CUSTOMER   (ADMIN token) → 200 page of accounts incl. ownerUserId, type, systemCode
+PATCH /api/v1/admin/accounts/{id}/status {"status": "FROZEN"} → 200 account with new status and version
+```
+
+Security errors (from the filter chain) use the same ProblemDetail shape: 401 `UNAUTHORIZED` (with `WWW-Authenticate: Bearer`; the reason a token was rejected is never revealed) and 403 `FORBIDDEN`. Concurrent edits of the same row → 409 `CONCURRENT_MODIFICATION`.
 
 ## Request/response examples (target)
 
