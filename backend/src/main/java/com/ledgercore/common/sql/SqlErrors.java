@@ -22,9 +22,11 @@ public final class SqlErrors {
 
     /** {@code true} if this is a unique violation of the named constraint or unique index. */
     public static boolean isUniqueViolation(Throwable t, String constraintName) {
-        if (!UNIQUE_VIOLATION.equals(sqlState(t))) {
-            return false;
-        }
+        return UNIQUE_VIOLATION.equals(sqlState(t)) && mentions(t, constraintName);
+    }
+
+    /** {@code true} if any message in the cause chain names this constraint (PostgreSQL includes it). */
+    public static boolean mentions(Throwable t, String constraintName) {
         for (Throwable c = t; c != null; c = c.getCause()) {
             if (c.getMessage() != null && c.getMessage().contains(constraintName)) {
                 return true;

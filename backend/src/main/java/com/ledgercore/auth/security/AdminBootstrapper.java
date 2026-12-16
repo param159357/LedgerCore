@@ -23,9 +23,9 @@ import com.ledgercore.user.EmailNormalizer;
  *   <li>{@code pg_advisory_xact_lock}: two instances starting together can't both create an admin.</li>
  *   <li>If any ADMIN already exists, do nothing (idempotent across restarts).</li>
  *   <li>Insert the admin with a BCrypt hash from the application's {@link PasswordEncoder}.</li>
+ *   <li>Write the {@code ADMIN_BOOTSTRAPPED} audit row (actor NULL = the system) in the SAME
+ *       transaction, so an admin can't exist without its audit trail.</li>
  * </ol>
- * TODO(Day 3): write the {@code ADMIN_BOOTSTRAPPED} audit row in the same transaction once
- * {@code audit_logs} exists (V4).
  */
 public class AdminBootstrapper {
 
@@ -76,10 +76,15 @@ public class AdminBootstrapper {
                     throw new IllegalStateException(
                             "Bootstrap admin email is already registered as a regular user; choose another email");
                 }
+                UUID adminId = UUID.randomUUID();
                 jdbc.update("""
                         INSERT INTO users (id, email, password_hash, full_name, role)
                         VALUES (?, ?, ?, ?, 'ADMIN')
-                        """, UUID.randomUUID(), email, passwordHash, "Administrator");
+                        """, adminId, email, passwordHash, "Administrator");
+                jdbc.update("""
+                        INSERT INTO audit_logs (actor_user_id, action, entity_type, entity_id, details)
+                        VALUES (NULL, 'ADMIN_BOOTSTRAPPED', 'USER', ?, jsonb_build_object('email', ?::text))
+                        """, adminId, email);
                 return true;
             });
             if (Boolean.TRUE.equals(created)) {

@@ -8,7 +8,7 @@ The master plan is [`LEDGERCORE_MASTER_PLAN_FINAL.md`](LEDGERCORE_MASTER_PLAN_FI
 
 ## Status
 
-Day 2 of 10: authentication and accounts. Users register and log in (BCrypt + HS256 JWT), open INR accounts and read their own accounts and balances; admins list accounts and change their status. The database itself enforces what the app role may write (column-level grants and an integrity trigger). Money movement arrives from Day 3.
+Day 3 of 10: double-entry ledger and immutable journal. Users register and log in (BCrypt + HS256 JWT) and open INR accounts; admins fund them through `POST /api/v1/admin/deposits`. Every posting is two journal legs that PostgreSQL itself validates (exactly two balanced legs, correct accounts per type, ACTIVE accounts only), the balance projection is maintained by a database trigger, and `transactions`, `journal_entries` and `audit_logs` are append-only. Transfers and withdrawals arrive on Day 4.
 
 ## Stack
 

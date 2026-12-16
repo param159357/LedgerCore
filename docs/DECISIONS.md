@@ -97,6 +97,20 @@ Each entry: the decision, why, the trade-off we accept, and what was rejected.
 - **Why:** the plan lists the three statuses but not the transitions. Closing an account with money in it would strand funds that only a migration could move; reopening a closed account breaks the meaning of "closed" in banking.
 - **Trade-off:** a mistaken close can't be undone through the API. Acceptable for v1; a support process would open a new account.
 
+## Day 3 implementation decisions
+
+| Date | Decision | Reason |
+|---|---|---|
+| 2026-12-16 | Ledger read models are JDBC records (`TransactionView`, `JournalEntryView`), not JPA `@Immutable` entities | One persistence style for the ledger (`JdbcClient`), no Hibernate session holding ledger rows, and `ddl-auto: validate` stays limited to `users`/`accounts`. The plan allowed either. |
+| 2026-12-16 | References are `TXN-yyyyMMdd-` + **10** Crockford base-32 characters (the plan's example has 6) | 50 random bits per day: a collision, which would abort the posting on the UNIQUE constraint, is practically impossible. Still well under `VARCHAR(40)`. |
+| 2026-12-16 | A second deposit with the same `Idempotency-Key` → 409 `DUPLICATE_POSTING` | The plan only says the UNIQUE constraint prevents a duplicate posting on Day 3. Day 5 adds `idempotency_records` and replays the original response instead; the constraint stays as the final guard. |
+| 2026-12-16 | `GET /transactions/{id}` implemented on Day 3 (API table said Day 4) | The Day 3 test "journal entries visible via `GET /transactions/{id}`" needs it. Party check: the caller owns the source or destination account; otherwise 404 (D11). |
+| 2026-12-16 | `AuditService.record` is `MANDATORY` (the plan says "joins the caller's transaction") | Stricter: calling it without a transaction fails instead of auto-committing an audit row on its own. `recordRejection` / `recordFailure` throw if a transaction is still active, which enforces "called only after the main transaction has ended". |
+| 2026-12-16 | `DepositService` runs its transaction through a `TransactionTemplate` and does translation + post-rollback auditing in the same method | The C9 shape without a separate facade class: the catch block is guaranteed to run after the transaction has ended. Day 4's `TransferFacade` adds the retry loop around the same idea. |
+| 2026-12-16 | LC001–LC003, LC005–LC008 → `LedgerIntegrityException` → generic 500 | They mean the application has a bug; the client gets `INTERNAL_ERROR` and a `traceId`, the log gets the cause. |
+| 2026-12-16 | Deposit body takes `accountId` (UUID) only | Admin tools list accounts with their ids (`GET /admin/accounts`); account-number lookup arrives with transfers on Day 4. |
+| 2026-12-16 | `GlobalExceptionHandler` adds `code`/`traceId` in `createResponseEntity`, and maps `HandlerMethodValidationException` to `VALIDATION_FAILED` | Spring passes a null body to `handleExceptionInternal` for method-parameter validation (e.g. `@Pattern` on the `Idempotency-Key` header), so the Day 1 hook missed those responses. Found by `DepositIT`. |
+
 ## Day 2 implementation decisions
 
 | Date | Decision | Reason |

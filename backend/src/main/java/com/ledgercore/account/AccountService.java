@@ -1,5 +1,7 @@
 package com.ledgercore.account;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 import org.slf4j.Logger;
@@ -13,6 +15,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.ledgercore.audit.AuditAction;
+import com.ledgercore.audit.AuditService;
 import com.ledgercore.common.exception.BusinessRuleException;
 import com.ledgercore.common.exception.ResourceNotFoundException;
 import com.ledgercore.common.sql.SqlErrors;
@@ -37,14 +41,17 @@ public class AccountService {
     private final UserRepository users;
     private final AccountAccessService access;
     private final AccountNumberGenerator numberGenerator;
+    private final AuditService audit;
     private final TransactionTemplate tx;
 
     public AccountService(AccountRepository accounts, UserRepository users, AccountAccessService access,
-                          AccountNumberGenerator numberGenerator, PlatformTransactionManager transactionManager) {
+                          AccountNumberGenerator numberGenerator, AuditService audit,
+                          PlatformTransactionManager transactionManager) {
         this.accounts = accounts;
         this.users = users;
         this.access = access;
         this.numberGenerator = numberGenerator;
+        this.audit = audit;
         this.tx = new TransactionTemplate(transactionManager);
     }
 
@@ -98,12 +105,13 @@ public class AccountService {
      * <ul>
      *   <li>SYSTEM accounts can't change status (422; the DB trigger raises LC008 as a backstop).</li>
      *   <li>CLOSED is final, and only a zero-balance account can be closed (decision D18).</li>
-     *   <li>Setting the current status again is a no-op.</li>
+     *   <li>Setting the current status again is a no-op (and is not audited).</li>
      * </ul>
-     * TODO(Day 3): write an ACCOUNT_STATUS_CHANGED audit row (from, to) in this transaction.
+     * A real change writes an {@code ACCOUNT_STATUS_CHANGED} audit row (from, to) in the SAME
+     * transaction: the status and its audit trail commit or roll back together.
      */
     @Transactional
-    public Account changeStatus(UUID accountId, AccountStatus newStatus) {
+    public Account changeStatus(UUID accountId, AccountStatus newStatus, UUID adminUserId) {
         Account account = accounts.findById(accountId).orElseThrow(AccountAccessService::notFound);
         if (account.isSystem()) {
             throw new BusinessRuleException(SYSTEM_ACCOUNT_IMMUTABLE, "System account status cannot be changed.");
@@ -117,9 +125,14 @@ public class AccountService {
         if (newStatus == AccountStatus.CLOSED && account.getBalancePaise() != 0) {
             throw new BusinessRuleException(ACCOUNT_BALANCE_NOT_ZERO, "Only an account with zero balance can be closed.");
         }
+        AccountStatus from = account.getStatus();
         account.changeStatus(newStatus);
         // Flush now so a concurrent change (optimistic lock on version) fails inside this call.
         accounts.flush();
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("from", from.name());
+        details.put("to", newStatus.name());
+        audit.record(adminUserId, AuditAction.ACCOUNT_STATUS_CHANGED, "ACCOUNT", accountId, details);
         return account;
     }
 }

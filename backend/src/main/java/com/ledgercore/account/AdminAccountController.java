@@ -2,6 +2,8 @@ package com.ledgercore.account;
 
 import java.util.UUID;
 
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -12,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.ledgercore.account.dto.AdminAccountResponse;
 import com.ledgercore.account.dto.ChangeStatusRequest;
+import com.ledgercore.auth.security.CurrentUser;
 import com.ledgercore.common.web.PageResponse;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -43,8 +46,9 @@ public class AdminAccountController {
     }
 
     @PatchMapping("/{id}/status")
-    @Operation(summary = "Change an account's status (ACTIVE / FROZEN / CLOSED)")
-    public AdminAccountResponse changeStatus(@PathVariable UUID id, @Valid @RequestBody ChangeStatusRequest request) {
-        return AdminAccountResponse.from(accountService.changeStatus(id, request.status()));
+    @Operation(summary = "Change an account's status (ACTIVE / FROZEN / CLOSED); audited")
+    public AdminAccountResponse changeStatus(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id,
+                                             @Valid @RequestBody ChangeStatusRequest request) {
+        return AdminAccountResponse.from(accountService.changeStatus(id, request.status(), CurrentUser.id(jwt)));
     }
 }

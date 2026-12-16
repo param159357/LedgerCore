@@ -55,6 +55,16 @@ class AdminBootstrapIT extends IntegrationTestBase {
         assertThat(admin.get("email")).isEqualTo("root@example.com");
         assertThat(admin.get("enabled")).isEqualTo(true);
         assertThat(encoder.matches("admin-password-1", (String) admin.get("password_hash"))).isTrue();
+
+        // Day 3: exactly one ADMIN_BOOTSTRAPPED audit row (system actor), pointing at the admin.
+        Map<String, Object> audit = db.queryForMap(
+                "SELECT actor_user_id, entity_type, entity_id, details->>'email' AS email FROM audit_logs "
+                        + "WHERE action = 'ADMIN_BOOTSTRAPPED'");
+        assertThat(audit.get("actor_user_id")).isNull();
+        assertThat(audit.get("entity_type")).isEqualTo("USER");
+        assertThat(audit.get("entity_id")).isEqualTo(
+                db.queryForObject("SELECT id FROM users WHERE role = 'ADMIN'", UUID.class));
+        assertThat(audit.get("email")).isEqualTo("root@example.com");
     }
 
     @Test

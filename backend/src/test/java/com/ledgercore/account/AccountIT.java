@@ -181,6 +181,24 @@ class AccountIT extends WebIntegrationTestBase {
     }
 
     @Test
+    void statusChangeIsAuditedInTheSameTransaction() throws Exception {
+        TestUser admin = data.createAdmin();
+        UUID id = data.createAccount(data.createUser());
+        changeStatus(admin, id, "FROZEN").andExpect(status().isOk());
+        changeStatus(admin, id, "FROZEN").andExpect(status().isOk()); // no-op: not audited
+
+        var rows = new JdbcTemplate(superuserDataSource()).queryForList(
+                "SELECT actor_user_id, entity_type, details->>'from' AS from_status, details->>'to' AS to_status "
+                        + "FROM audit_logs WHERE action = 'ACCOUNT_STATUS_CHANGED' AND entity_id = ?", id);
+        org.assertj.core.api.Assertions.assertThat(rows).hasSize(1);
+        org.assertj.core.api.Assertions.assertThat(rows.get(0))
+                .containsEntry("actor_user_id", admin.id())
+                .containsEntry("entity_type", "ACCOUNT")
+                .containsEntry("from_status", "ACTIVE")
+                .containsEntry("to_status", "FROZEN");
+    }
+
+    @Test
     void closedIsFinal() throws Exception {
         TestUser admin = data.createAdmin();
         UUID id = data.createAccount(data.createUser());

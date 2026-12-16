@@ -20,4 +20,9 @@ public final class CurrentUser {
         }
         return UUID.fromString(jwt.getSubject());
     }
+
+    /** {@code true} if the validated token carries {@code role = ADMIN}. */
+    public static boolean isAdmin(Jwt jwt) {
+        return jwt != null && "ADMIN".equals(jwt.getClaimAsString(JwtService.ROLE_CLAIM));
+    }
 }

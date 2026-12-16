@@ -1,5 +1,6 @@
 package com.ledgercore.common.exception;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -16,8 +17,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 /**
@@ -84,12 +87,42 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     }
 
     /**
-     * Every response built by the parent class passes through here, so this is the one place
-     * that adds {@code code} (when missing) and {@code traceId} to framework-generated errors.
+     * Method-parameter validation ({@code @Pattern} on a header, {@code @Max} on a query parameter, and
+     * a {@code @Valid} body when it sits next to such constraints) → 400 {@code VALIDATION_FAILED},
+     * with one entry per failing parameter or body field, like {@link #handleMethodArgumentNotValid}.
      */
     @Override
-    protected ResponseEntity<Object> handleExceptionInternal(
-            Exception ex, Object body, HttpHeaders headers, HttpStatusCode statusCode, WebRequest request) {
+    protected ResponseEntity<Object> handleHandlerMethodValidationException(
+            HandlerMethodValidationException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        List<Map<String, String>> errors = new ArrayList<>();
+        ex.getParameterValidationResults().forEach(result -> {
+            if (result instanceof org.springframework.validation.method.ParameterErrors parameterErrors) {
+                errors.addAll(fieldErrors(parameterErrors.getFieldErrors()));
+                return;
+            }
+            RequestHeader header = result.getMethodParameter().getParameterAnnotation(RequestHeader.class);
+            String name = header != null && !header.value().isEmpty()
+                    ? header.value()
+                    : String.valueOf(result.getMethodParameter().getParameterName());
+            result.getResolvableErrors().forEach(error -> errors.add(Map.of(
+                    "field", name,
+                    "message", error.getDefaultMessage() == null ? "is invalid" : error.getDefaultMessage())));
+        });
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Request validation failed.");
+        problem.setProperty("code", VALIDATION_FAILED);
+        problem.setProperty("errors", errors);
+        return handleExceptionInternal(ex, problem, headers, HttpStatus.BAD_REQUEST, request);
+    }
+
+    /**
+     * The last step of every response the parent class builds, AFTER it has filled in a missing body
+     * from the exception (it passes {@code null} to {@code handleExceptionInternal} for many errors,
+     * e.g. method validation). So this is the one place that reliably adds {@code code} (when
+     * missing) and {@code traceId} to framework-generated errors.
+     */
+    @Override
+    protected ResponseEntity<Object> createResponseEntity(
+            Object body, HttpHeaders headers, HttpStatusCode statusCode, WebRequest request) {
         if (body instanceof ProblemDetail problem) {
             Map<String, Object> props = problem.getProperties();
             if (props == null || !props.containsKey("code")) {
@@ -97,7 +130,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             }
             problem.setProperty("traceId", traceId());
         }
-        return super.handleExceptionInternal(ex, body, headers, statusCode, request);
+        return super.createResponseEntity(body, headers, statusCode, request);
     }
 
     private static List<Map<String, String>> fieldErrors(List<FieldError> errors) {

@@ -91,10 +91,12 @@ class ApplicationContextIT extends IntegrationTestBase {
     }
 
     @Test
-    void flywayAppliedTheDay2Migrations() {
+    void flywayAppliedTheMigrations() {
         assertThat(jdbc.queryForList(
-                "SELECT to_regclass('public.users')::text UNION ALL SELECT to_regclass('public.accounts')::text",
-                String.class)).containsExactly("users", "accounts");
+                "SELECT to_regclass(t)::text FROM unnest(ARRAY['public.users', 'public.accounts', "
+                        + "'public.transactions', 'public.journal_entries', 'public.audit_logs']) "
+                        + "WITH ORDINALITY AS x(t, n) ORDER BY n",
+                String.class)).containsExactly("users", "accounts", "transactions", "journal_entries", "audit_logs");
     }
 
     private Boolean hasSchemaPrivilege(String role, String privilege) {

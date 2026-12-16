@@ -2,7 +2,7 @@
 
 All endpoints are under `/api/v1`, use JSON, and exchange money only as integer **`amountPaise`** (₹1 = 100 paise). Lists are paginated with `page` and `size` (max 100).
 
-> Status after Day 2: the **auth** and **account** endpoints marked Day 2 are implemented. Everything else under `/api/v1` needs a valid bearer token; unknown paths are denied. Other endpoints arrive on the days shown.
+> Status after Day 3: the endpoints marked Day 2 and Day 3 are implemented (auth, accounts, admin deposits, `GET /transactions/{id}`). Everything else under `/api/v1` needs a valid bearer token; unknown paths are denied. Other endpoints arrive on the days shown.
 
 **Authentication:** `Authorization: Bearer <accessToken>` from `POST /auth/login`. HS256 JWT with claims `iss=ledgercore`, `sub` (user UUID), `role`, `iat`, `exp` (15 min default). The user identity is always taken from the token, never from the request body or query.
 
@@ -20,10 +20,10 @@ All endpoints are under `/api/v1`, use JSON, and exchange money only as integer 
 | GET | `/accounts/{id}/transactions` | USER (owner) | paginated history with direction | 4 |
 | POST | `/transfers` | USER | `Idempotency-Key`; `{sourceAccountId, destinationAccountNumber or destinationAccountId, amountPaise, description}` → 201 | 4–5 |
 | POST | `/withdrawals` | USER | `Idempotency-Key`; debit own account, credit SYS_PAYOUT | 4–5 |
-| GET | `/transactions/{id}` | USER (party) / ADMIN | includes journal entries | 4 |
-| POST | `/admin/deposits` | ADMIN | `Idempotency-Key`; fund a customer account from SYS_FUNDING | 3–5 |
+| GET | `/transactions/{id}` | USER (party) / ADMIN | includes journal entries; 404 if not a party | 3 |
+| POST | `/admin/deposits` | ADMIN | `Idempotency-Key`; `{accountId, amountPaise, description}`; fund a customer account from SYS_FUNDING → 201 | 3 (replay: 5) |
 | POST | `/admin/transactions/{id}/reversal` | ADMIN | `Idempotency-Key`; `{reason}`; 409 if already reversed; 422 if a customer balance would go negative | 6 |
-| PATCH | `/admin/accounts/{id}/status` | ADMIN | ACTIVE/FROZEN/CLOSED; SYSTEM accounts → 422 `SYSTEM_ACCOUNT_IMMUTABLE`; CLOSED is final (`ACCOUNT_CLOSED`) and needs balance 0 (`ACCOUNT_BALANCE_NOT_ZERO`); audit row from Day 3 | 2 |
+| PATCH | `/admin/accounts/{id}/status` | ADMIN | ACTIVE/FROZEN/CLOSED; SYSTEM accounts → 422 `SYSTEM_ACCOUNT_IMMUTABLE`; CLOSED is final (`ACCOUNT_CLOSED`) and needs balance 0 (`ACCOUNT_BALANCE_NOT_ZERO`); writes an `ACCOUNT_STATUS_CHANGED` audit row (Day 3) | 2 |
 | GET | `/admin/overview` | ADMIN | totals: accounts, users, volume, transactions today, open risk events, last balance check, `failedOutboxEvents` | 6–8 |
 | GET | `/admin/accounts` | ADMIN | filter by status/type | 2 |
 | GET | `/admin/transactions` | ADMIN | filter by type, date range, account | 4 |
@@ -46,9 +46,9 @@ Operational (not under `/api/v1`): `GET /actuator/health` (public), `/actuator/m
 | 401 | not authenticated |
 | 403 | wrong role |
 | 404 | not found, **or not yours** (D11) |
-| 409 | idempotency key reused with a different payload, duplicate email, already reversed, duplicate reconciliation file, `IDEMPOTENCY_REQUEST_IN_PROGRESS` (with `Retry-After`), `RECONCILIATION_CONFLICT` |
+| 409 | `DUPLICATE_POSTING` (same `Idempotency-Key` posted twice, Day 3–4), idempotency key reused with a different payload, duplicate email, already reversed, duplicate reconciliation file, `IDEMPOTENCY_REQUEST_IN_PROGRESS` (with `Retry-After`), `RECONCILIATION_CONFLICT` |
 | 413 | upload too large |
-| 422 | business rule: insufficient funds, frozen account, same account, over the limit, reversal of a reversal, `LEDGER_RULE_VIOLATION` |
+| 422 | business rule: `INSUFFICIENT_FUNDS`, `ACCOUNT_NOT_ACTIVE`, same account, `AMOUNT_OVER_LIMIT`, `NOT_A_CUSTOMER_ACCOUNT`, reversal of a reversal, `LEDGER_RULE_VIOLATION` |
 | 429 | rate limited |
 | 500 | generic `INTERNAL_ERROR`, never leaking internals |
 | 503 | `LOCK_TIMEOUT` (safe to retry with the same key) |
@@ -118,6 +118,31 @@ PATCH /api/v1/admin/accounts/{id}/status {"status": "FROZEN"} → 200 account wi
 ```
 
 Security errors (from the filter chain) use the same ProblemDetail shape: 401 `UNAUTHORIZED` (with `WWW-Authenticate: Bearer`; the reason a token was rejected is never revealed) and 403 `FORBIDDEN`. Concurrent edits of the same row → 409 `CONCURRENT_MODIFICATION`.
+
+## Day 3 examples (implemented)
+
+```http
+POST /api/v1/admin/deposits                 (ADMIN token)
+Idempotency-Key: fund-asha-001              (required; 1–100 of [A-Za-z0-9_-])
+{"accountId": "d8bc725c-…", "amountPaise": 250000, "description": "Opening balance"}
+→ 201  Location: /api/v1/transactions/7c1e…
+   {"id": "7c1e…", "reference": "TXN-20261216-7KQ2M9XHAD", "type": "DEPOSIT", "status": "POSTED",
+    "amountPaise": 250000, "currency": "INR", "sourceAccountId": "<SYS_FUNDING id>", "destinationAccountId": "d8bc725c-…",
+    "reversesTransactionId": null, "description": "Opening balance", "createdAt": "…",
+    "entries": [{"id": "…", "accountId": "<SYS_FUNDING id>", "direction": "DEBIT",  "amountPaise": 250000, "createdAt": "…"},
+                {"id": "…", "accountId": "d8bc725c-…",       "direction": "CREDIT", "amountPaise": 250000, "createdAt": "…"}]}
+→ 409 {"code": "DUPLICATE_POSTING"}          same key again (Day 5 turns this into a replay of the 201)
+→ 422 {"code": "ACCOUNT_NOT_ACTIVE"}         frozen/closed account (rejection is audited and committed)
+→ 422 {"code": "AMOUNT_OVER_LIMIT"}          over LEDGERCORE_MAX_TRANSACTION_PAISE (default 100000000)
+→ 422 {"code": "NOT_A_CUSTOMER_ACCOUNT"}     SYS_FUNDING / SYS_PAYOUT as the target
+→ 404 {"code": "RESOURCE_NOT_FOUND"}         unknown account
+→ 400 {"code": "VALIDATION_FAILED", "errors": [{"field": "Idempotency-Key", "message": "must match …"}]}
+→ 403                                        USER token
+
+GET /api/v1/transactions/{id}               (party USER or ADMIN) → 200 same shape; anyone else → 404
+```
+
+Every posted deposit writes a `TRANSACTION_POSTED` audit row in the same transaction; rejections write `TRANSACTION_REJECTED`; unexpected failures write `TRANSACTION_FAILED` after the rollback.
 
 ## Request/response examples (target)
 

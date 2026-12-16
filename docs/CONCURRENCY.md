@@ -63,3 +63,11 @@ Every deposit locks `SYS_FUNDING` and every withdrawal locks `SYS_PAYOUT`, so th
 | opposite-direction transfer test | 4–5 | A→B and B→A in parallel → no deadlock, totals conserved |
 | `IdempotencyConcurrencyIT` | 5 | 20 concurrent same-key requests → one transaction; lock timeout → 409 |
 | `BalanceCheckSnapshotIT` | 6 | check during 20 concurrent transfers → 0 false discrepancies |
+
+## Proven on Day 3: account status vs. an in-flight posting
+
+`AccountStatusDbIT` runs two real PostgreSQL sessions as `ledgercore_app`:
+- **Posting first:** session A inserts a posting on account C1 and stays open. Session B's `UPDATE accounts SET status = 'FROZEN'` on C1 **waits** (seen as `wait_event_type = 'Lock'` in `pg_stat_activity`) until A commits; the deposit is kept and C1 ends FROZEN.
+- **Freeze first:** B freezes C1 and stays open. A's posting waits on the C6.1 trigger's `FOR NO KEY UPDATE`, then, after B commits, re-reads C1 and fails with `LC009`. Nothing is posted.
+
+So a posting can never commit against an account whose freeze committed first, whether or not the application's own check ran.

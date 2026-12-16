@@ -50,6 +50,9 @@ ledgercore:
   security:
     bcrypt-strength: 12
     cors-allowed-origins: ${LEDGERCORE_CORS_ALLOWED_ORIGINS:http://localhost:5173}
+  ledger:
+    # Per-transaction maximum in paise (D15). Default ₹10,00,000.
+    max-transaction-paise: ${LEDGERCORE_MAX_TRANSACTION_PAISE:100000000}
   # Optional first admin (C10). Leave both empty to skip.
   bootstrap-admin:
     email: ${LEDGERCORE_BOOTSTRAP_ADMIN_EMAIL:}

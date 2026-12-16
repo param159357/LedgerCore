@@ -2,15 +2,15 @@
 
 For each of the seven problems in the spec (master plan B1): what goes wrong, which mechanism prevents it, and which test will prove it. Every database guarantee is proven against **real PostgreSQL via Testcontainers**, never with Mockito.
 
-> Status after Day 1: mechanisms designed; tests are written on the days shown. "✅ Day 1" marks what already exists.
+> Status after Day 3: the ledger invariants, append-only history and balance protection are implemented and proven. "✅ Day N" marks what already exists; other tests arrive on the days shown.
 
 ## 1. Server failure during a transfer → incomplete records
 
 - **What goes wrong:** the process dies after debiting the source but before crediting the destination; money vanishes.
 - **Prevention:**
   - The whole posting (transaction row, both legs, balance updates, idempotency record, audit, outbox) is **one PostgreSQL transaction**. A crash before COMMIT rolls everything back; PostgreSQL's WAL makes a committed transaction durable.
-  - Deferred constraint triggers check at COMMIT that every transaction has exactly two balanced legs (`LC001`).
-- **Proof:** `CrashRecoveryIT` (Day 5, scenario C), `AuditOnRollbackIT` (Day 4).
+  - Deferred constraint triggers check at COMMIT that every transaction has exactly two balanced legs (`LC001`) (✅ Day 3).
+- **Proof:** `LedgerDatabaseRulesIT.scenarioD_debitOnlyPostingFailsAtCommit`, `transactionWithZeroEntriesFailsAtCommit`, `singleCreditLegFailsAtCommit` (✅ Day 3); `CrashRecoveryIT` (Day 5, scenario C), `AuditOnRollbackIT` (Day 4).
 
 ## 2. Repeated API requests → duplicate payments
 
@@ -34,7 +34,7 @@ For each of the seven problems in the spec (master plan B1): what goes wrong, wh
 
 - **What goes wrong:** someone "fixes" a past entry with UPDATE/DELETE; the history no longer explains the balances.
 - **Prevention:** append-only triggers on `transactions`, `journal_entries`, `audit_logs` (`LC003`); the app role has only SELECT/INSERT on them (✅ role split Day 1, grants from Day 3); corrections are **reversal transactions** that mirror the original (D4, D6).
-- **Proof:** `JournalImmutabilityIT` (E), `ReversalIntegrityIT` (Day 6).
+- **Proof:** `AppendOnlyIT` (Scenario E: `42501` for the app role, `LC003` even for the owner) and `GrantMatrixIT` (✅ Day 3); `LedgerDatabaseRulesIT.reversalMustMirrorANonReversalOriginal` (✅ Day 3, database rule); `ReversalIntegrityIT` (Day 6).
 
 ## 6. Incorrect balance calculations
 
@@ -44,7 +44,7 @@ For each of the seven problems in the spec (master plan B1): what goes wrong, wh
   - The balance projection is written only by a DB trigger on journal insert (D7); the app role can't UPDATE it.
   - Ledger invariants enforced by PostgreSQL: exactly two legs, debit = credit = amount, correct accounts per type (`LC001`, `LC004`, `LC005`).
   - Day 6 balance check recomputes every balance from the journal and checks the global sum is 0.
-- **Proof:** `MoneyTest` (✅ Day 1), `LedgerInvariantIT` (D), `LedgerSemanticsIT` / `LedgerAccountMappingIT` (H), `BalanceProtectionIT` (I), `BalanceCheckSnapshotIT`.
+- **Proof:** `MoneyTest` (✅ Day 1); `LedgerDatabaseRulesIT` (✅ Day 3: Scenario D, balanced-but-invalid legs, LC004 account mappings, `42501`/`LC006` balance protection, balance = journal sum, global sum 0); `LedgerPostingServiceIT` (✅ Day 3); `BalanceCheckSnapshotIT` (Day 6).
 
 ## 7. Suspicious patterns go undetected
 
@@ -55,7 +55,7 @@ For each of the seven problems in the spec (master plan B1): what goes wrong, wh
 ## Cross-cutting: unauthorized access and privilege misuse
 
 - **Prevention:** JWT auth with roles (Day 2); identity taken from the token, never the request body; other users' resources → 404 (D11); the application connects as the restricted `ledgercore_app` role, never as owner or superuser (✅ Day 1); column-level grants and integrity triggers (`LC008`).
-- **Proof:** `ApplicationContextIT.applicationConnectsAsRestrictedAppRole` and `rolesMatchTheInitScript` (✅ Day 1), `AuthorizationIT` (G), `AccountIntegrityIT` (O), `GrantMatrixIT` (Day 3).
+- **Proof:** `ApplicationContextIT.applicationConnectsAsRestrictedAppRole` and `rolesMatchTheInitScript` (✅ Day 1), `AccountIT` / `AuthIT` (G, ✅ Day 2), `AccountDatabaseRulesIT` (O, account integrity, ✅ Day 2), `GrantMatrixIT` (✅ Day 3), `AccountStatusDbIT` (`LC009`, ✅ Day 3).
 
 ## Known limitations
 

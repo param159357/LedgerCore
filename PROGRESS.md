@@ -18,7 +18,7 @@
 |---|---|---|---|---|
 | 1 | Architecture & foundation | ✅ Complete | 2026-12-14 | `./mvnw verify`: 40 unit + 6 IT, 0 failures; local run health UP |
 | 2 | Auth & accounts | ✅ Complete | 2026-12-15 | `./mvnw verify`: 49 unit + 52 IT, 0 failures; local run register/login/account via curl |
-| 3 | Ledger & immutable journal | ⬜ | | |
+| 3 | Ledger & immutable journal | ✅ Complete | 2026-12-16 | `./mvnw verify`: 67 unit + 103 IT, 0 failures; local run applied V3/V4 on the existing Compose volume |
 | 4 | Transfers & locking | ⬜ | | |
 | 5 | Idempotency & failures | ⬜ | | |
 | 6 | Reversals, audit, balance checks | ⬜ | | |
@@ -50,9 +50,21 @@ Status legend: ⬜ Not started · 🟨 In progress · ✅ Complete (all acceptan
 - `common`: `SqlErrors`, `PageResponse`, `OpenApiConfig` (bearer-auth button), 409 `CONCURRENT_MODIFICATION` for optimistic-lock failures.
 - Tests: `AuthIT` (14), `AccountIT` (15), `AccountDatabaseRulesIT` (10), `AdminBootstrapIT` (4), `OpenApiIT` (2), `ApplicationContextIT` (7, updated), `JwtPropertiesTest` (6), `JwtServiceTest` (3).
 
+### Day 3
+- Migrations `V3__create_ledger.sql` (`transactions`, `journal_entries`, all C6 triggers: semantic `ledger_validate_transaction` (`LC004`/`LC009`), leg validation `ledger_validate_entry` (`LC002`/`LC005`) + `UNIQUE (transaction_id, direction)`, balance projection `ledger_apply_entry_to_balance` (`SECURITY DEFINER`) + guard `ledger_guard_balance_column` (`LC006`), deferred exactly-two-balanced-legs check (`LC001`), append-only (`LC003`), grants) and `V4__create_audit_logs.sql` (`audit_logs`, `CHECK (action IN …)` with the 8 standard actions, append-only, grants).
+- `ledger`: `TransactionType`, `EntryDirection`, `PostingRequest` (legs derived, shape checked in the constructor), `PostingOutcome` (`Posted` / `Rejected`, returned not thrown), `LedgerRepository` (`JdbcClient`; `lockAccounts` ordered `FOR UPDATE`, package-private inserts, JDBC read models `TransactionView` / `JournalEntryView`), `LedgerPostingService` (`MANDATORY`, status/currency/funds checks after locking, `Math.addExact`/`subtractExact`), `TransactionReferenceGenerator` (`TXN-yyyyMMdd-XXXXXXXXXX`), `LedgerExceptionTranslator` (LC001–LC009, `23514`, `23505` → domain exceptions), `LedgerIntegrityException`, `LedgerProperties` (D15 limit, `LEDGERCORE_MAX_TRANSACTION_PAISE`).
+- `audit`: `AuditAction` enum, `AuditService.record` (joins the caller's transaction, `MANDATORY`), `recordRejection` / `recordFailure` (`TransactionTemplate` + `REQUIRES_NEW`, refuse to run inside an active transaction).
+- Day 2 TODOs done: `ACCOUNT_STATUS_CHANGED` written by `AccountService.changeStatus` (same transaction, actor = admin from the JWT); `ADMIN_BOOTSTRAPPED` written by `AdminBootstrapper` (same owner transaction, actor NULL). `LC008` is mapped by `LedgerExceptionTranslator` (→ 500 `LedgerIntegrityException`; services still check first).
+- `POST /api/v1/admin/deposits` (`DepositService` in the C9 shape: one transaction via `TransactionTemplate`, rejections after locking returned and audited in it, earlier rejections/failures audited afterwards in a new transaction). Requires `Idempotency-Key` (`[A-Za-z0-9_-]{1,100}`), stored on the transaction; a second posting with the same key → 409 `DUPLICATE_POSTING`.
+- `GET /api/v1/transactions/{id}` with journal entries (party or ADMIN; 404 otherwise). Pulled forward from Day 4 because the Day 3 deposit test needs it.
+- `GlobalExceptionHandler` fix: method-parameter validation (`HandlerMethodValidationException`) now returns `VALIDATION_FAILED` with field errors, and every framework error gets `code` + `traceId` (hooked at `createResponseEntity`). Found by `DepositIT`.
+- Tests: `LedgerDatabaseRulesIT` (20), `AccountStatusDbIT` (5), `AppendOnlyIT` (6), `GrantMatrixIT` (3), `AuditActionContractIT` (2), `LedgerPostingServiceIT` (6), `DepositIT` (8), unit `LedgerExceptionTranslatorTest` (12), `PostingRequestTest` (2), `TransactionReferenceGeneratorTest` (2), `FinancialWritePathTest` (2); `AccountIT`, `AdminBootstrapIT`, `ApplicationContextIT` extended.
+
 ## Pending / Carried Over
-- None from Day 1.
-- **Day 3 TODOs from Day 2:** write `ACCOUNT_STATUS_CHANGED` in `AccountService.changeStatus` and `ADMIN_BOOTSTRAPPED` in `AdminBootstrapper` once `audit_logs` (V4) exists. Map `LC008` to a domain exception in `LedgerExceptionTranslator` (today the service checks first, so `LC008` only fires if the app is bypassed).
+- None from Day 1 or Day 2.
+- **Day 5:** a repeated `Idempotency-Key` on `POST /admin/deposits` currently returns 409 `DUPLICATE_POSTING` (the `transactions` UNIQUE constraint). Day 5 adds `idempotency_records` and replays the original 201 instead.
+- **Day 4:** `TransferFacade` / `WithdrawalService` reuse the `DepositService` shape; `GET /accounts/{id}/transactions` and `GET /admin/transactions` are still to do.
+- `audit_logs.ip_address` is not filled in yet (column exists).
 - Git: initialised on 2026-12-14 (branch `main`, public GitHub repo); `01-roles.sh` and `mvnw` committed with the executable bit.
 
 ## Known Limitations
@@ -72,7 +84,8 @@ Status legend: ⬜ Not started · 🟨 In progress · ✅ Complete (all acceptan
 - `/actuator/metrics` and `/actuator/prometheus` require an ADMIN token (Day 2). Prometheus scraping is decided on Day 10.
 - Registration returns 409 for an existing email (required by C8), which does reveal that the email is registered. Login does not. Rate limiting (Day 8) limits harvesting.
 - A closed account can't be reopened through the API (D18).
-- `AdminBootstrapper` doesn't write its audit row until Day 3.
+- Until Day 5, retrying a deposit with the same `Idempotency-Key` returns 409 `DUPLICATE_POSTING`, not the original response (exactly one posting either way).
+- `/actuator/health` can report UP a moment before the admin bootstrap runner has finished; a login fired immediately after startup can get 401.
 - Day 1 only: the Redis health indicator is disabled in integration tests (no Redis Testcontainer until Day 8).
 - `.env` is read by Spring as a `.properties` file, so backslashes are escape characters there: `LEDGERCORE_TRUSTED_PROXIES` must be revisited on Day 8.
 
@@ -86,6 +99,7 @@ Status legend: ⬜ Not started · 🟨 In progress · ✅ Complete (all acceptan
 | 2026-12-14 | Local profile imports `../.env` | One local secrets file for Compose and the app |
 | 2026-12-15 | D18 account status lifecycle (CLOSED final, needs zero balance) | Plan gave statuses but no transitions |
 | 2026-12-15 | Integrity trigger in V2; JWT secret must be Base64 ≥ 32 bytes; BCrypt 12 (4 in tests); no class-level `@Validated` on controllers | See `docs/DECISIONS.md` → Day 2 |
+| 2026-12-16 | JDBC read models (no JPA ledger entities); 10-char references; 409 `DUPLICATE_POSTING` until Day 5; `GET /transactions/{id}` on Day 3; audit `MANDATORY`; method-validation errors → `VALIDATION_FAILED` | See `docs/DECISIONS.md` → Day 3 |
 
 ## Test Results (actual)
 | Date | Command | Result | Notes |
@@ -100,6 +114,9 @@ Status legend: ⬜ Not started · 🟨 In progress · ✅ Complete (all acceptan
 | 2026-12-15 | `./mvnw -B verify` (in `backend/`) | ✅ BUILD SUCCESS | Surefire 49 (MoneyTest 34, GlobalExceptionHandlerTest 6, JwtPropertiesTest 6, JwtServiceTest 3). Failsafe 52 (AccountDatabaseRulesIT 10, AccountIT 15, ApplicationContextIT 7, AdminBootstrapIT 4, AuthIT 14, OpenApiIT 2), 0 failures, Testcontainers `postgres:16-alpine`, Docker 29.7.2. The one ERROR log line is the intentional 500 test. |
 | 2026-12-15 | `spring-boot:run` (local) on a fresh Compose volume | ✅ | Flyway applied V1, V2; started in 16.7 s; health UP (db, redis) |
 | 2026-12-15 | curl: register / login / me / POST accounts / wrong password / USER→admin / no token / api-docs | 201 / 200 / 200 / 201 (`LC4009305698`, INR, ACTIVE, 0) / 401 `INVALID_CREDENTIALS` / 403 / 401 / 200 | `pg_stat_activity`: app connected as `ledgercore_app` only |
+| 2026-12-16 | `./mvnw -B verify` (first run) | ❌ 1 failure | `DepositIT.invalidRequestsAreRejectedWith400`: a bad `Idempotency-Key` returned a 400 without `code`/`traceId`. Cause: for method-parameter validation Spring passes a null body to `handleExceptionInternal`, so the Day 1 override never saw a ProblemDetail. Fixed by hooking `createResponseEntity` and mapping `HandlerMethodValidationException` to `VALIDATION_FAILED`. |
+| 2026-12-16 | `./mvnw -B verify` (in `backend/`) | ✅ BUILD SUCCESS | Surefire 67 (MoneyTest 34, GlobalExceptionHandlerTest 6, JwtPropertiesTest 6, JwtServiceTest 3, LedgerExceptionTranslatorTest 12, FinancialWritePathTest 2, PostingRequestTest 2, TransactionReferenceGeneratorTest 2). Failsafe 103 (AccountDatabaseRulesIT 10, AccountIT 16, ApplicationContextIT 7, AuditActionContractIT 2, AdminBootstrapIT 4, AuthIT 14, AccountStatusDbIT 5, AppendOnlyIT 6, DepositIT 8, GrantMatrixIT 3, LedgerDatabaseRulesIT 20, LedgerPostingServiceIT 6, OpenApiIT 2), 0 failures, Testcontainers `postgres:16-alpine`, Docker 29.7.2. |
+| 2026-12-16 | `spring-boot:run` (local) on the existing Day 2 Compose volume | ✅ | Flyway applied V3 (create ledger) and V4 (create audit logs) on top of V1/V2; health UP (db, redis); `pg_stat_activity`: only `ledgercore_app`; `ADMIN_BOOTSTRAPPED` audit row written; USER → `POST /admin/deposits` 403. The admin deposit happy path was not repeated by hand: the first login raced the bootstrap runner (health is UP before `ApplicationRunner`s finish). It is covered end-to-end by `DepositIT`. |
 
 ## Requirements Traceability (completed on Day 10)
 | Requirement | Implementation (class / migration) | Test |

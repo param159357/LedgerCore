@@ -54,13 +54,13 @@ erDiagram
 - **Java mapping:** `Account` maps `type`, `system_code`, `allow_negative`, `status`, `balance_paise` as `insertable = false` (and all but `status`, `updated_at`, `version` as `updatable = false`), so Hibernate's SQL matches the grants exactly. `version` is a JPA `@Version` (optimistic locking on status changes).
 - **Tests:** `AccountDatabaseRulesIT` (raw SQL as `ledgercore_app`: `42501` on balance update / protected-column insert / DELETE / TRUNCATE / ADMIN insert; `LC008` for ADMIN, disabled or unknown owner and for a SYSTEM status change).
 
-### `transactions` (Day 3, V3) — append-only
+### `transactions` (Day 3, V3) — append-only — implemented
 - **Why:** one row per posted money movement.
 - **Constraints:** `status = 'POSTED'` only (rejections live in `audit_logs`); `amount_paise > 0`; source ≠ destination; `(type = 'REVERSAL') = (reverses_transaction_id IS NOT NULL)`; `UNIQUE reverses_transaction_id` (D6); `UNIQUE (initiated_by_user_id, idempotency_key)` (D17); `posting_txid` forced to `txid_current()`.
 - **Indexes:** `(source_account_id, created_at DESC)`, `(destination_account_id, created_at DESC)`, `(created_at)`, `(initiated_by_user_id, created_at DESC)`.
 - **Trigger** `ledger_validate_transaction` (`LC004`, `LC009`): per-type account rules, initiator role/ownership, currency, ACTIVE status, reversal mirror.
 
-### `journal_entries` (Day 3, V3) — append-only
+### `journal_entries` (Day 3, V3) — append-only — implemented
 - **Why:** the double-entry legs; the authoritative record of every balance.
 - **Constraints:** `direction IN (DEBIT, CREDIT)`, `amount_paise > 0`, `UNIQUE (transaction_id, direction)` (so at most 2 legs).
 - **Index:** `(account_id, created_at)`; the UNIQUE index also serves `transaction_id` lookups.
@@ -70,10 +70,11 @@ erDiagram
 - **Why:** duplicate-request protection, enforced by the database (D17).
 - **Constraints:** `UNIQUE (user_id, idempotency_key)`; `UNIQUE transaction_id`; completed records need a response; a transaction id only with a 2xx response; deferred trigger: must be COMPLETED at COMMIT (`LC007`); COMPLETED rows immutable; never deleted.
 
-### `audit_logs` (Day 3, V4) — append-only
+### `audit_logs` (Day 3, V4) — append-only — implemented
 - **Why:** who did what and when, including rejected and failed attempts (D9).
 - **Constraint:** `action CHECK IN` the 8 standard actions (`TRANSACTION_POSTED`, `TRANSACTION_REJECTED`, `TRANSACTION_FAILED`, `ACCOUNT_STATUS_CHANGED`, `BALANCE_CHECK_RUN`, `RECONCILIATION_UPLOADED`, `RISK_EVENT_REVIEWED`, `ADMIN_BOOTSTRAPPED`).
 - **Indexes:** `(actor_user_id, created_at DESC)`, `(action, created_at DESC)`, `(entity_type, entity_id)`.
+- **Written by:** `AuditService.record` (inside the caller's transaction), `recordRejection` / `recordFailure` (own transaction, after a rollback), `AdminBootstrapper` (owner transaction). `actor_user_id` NULL = the system. `ip_address` is not filled in yet.
 
 ### `balance_check_runs` (Day 6, V6)
 - **Why:** persisted consistency reports (D8): projection vs journal per account, global sum (must be 0), unbalanced transaction count.
@@ -95,6 +96,30 @@ erDiagram
 ### Evaluated and rejected
 - `roles`, `user_roles` → `users.role` (D5).
 - `reversals` → `transactions.reverses_transaction_id UNIQUE` (D6).
+
+## How the ledger triggers work together (Day 3)
+
+One posting by `LedgerPostingService` is one database transaction with three INSERTs. This is what fires, in order:
+
+| Step | Statement | Trigger(s) | What it guarantees |
+|---|---|---|---|
+| 0 | `SELECT … FROM accounts WHERE id IN (src, dst) ORDER BY id FOR UPDATE` | — | both rows locked in id order; status and balance can't change under us (C5) |
+| 1 | `INSERT INTO transactions` | `transactions_validate` (BEFORE, `ledger_validate_transaction`) | forces `posting_txid = txid_current()`; locks both accounts `FOR NO KEY UPDATE` (no-op on the app path); both ACTIVE (`LC009`); currency; per-type rules: DEPOSIT = SYS_FUNDING → customer by an ADMIN, TRANSFER = customer → customer by the source owner, WITHDRAWAL = customer → SYS_PAYOUT by the owner, REVERSAL = exact mirror of a non-reversal by an ADMIN (`LC004`) |
+| 1b | | row CHECKs, `UNIQUE reverses_transaction_id`, `UNIQUE (initiated_by_user_id, idempotency_key)` | amount > 0, source ≠ destination, a reversal links its original, at most one reversal, one posting per key |
+| 1c | | `transactions_have_balanced_entries` (deferred) | queued for COMMIT |
+| 2 | `INSERT INTO journal_entries` (DEBIT) | `journal_entries_validate` (BEFORE, `ledger_validate_entry`) | same DB transaction as its parent (`LC002`); DEBIT on the source for exactly the amount (`LC005`) |
+| 2b | | `UNIQUE (transaction_id, direction)` | at most one DEBIT and one CREDIT (`23505` for a third leg) |
+| 2c | | `journal_entries_apply_balance` (AFTER, `SECURITY DEFINER`) | `balance_paise -= amount` on the source, **in the same statement**; `accounts_guard_balance` sees `pg_trigger_depth() = 2` and allows it; the balance CHECK (`23514`) still applies |
+| 3 | `INSERT INTO journal_entries` (CREDIT) | as step 2 | CREDIT on the destination; `balance_paise += amount` |
+| 4 | `COMMIT` | `journal_entries_balanced`, `transactions_have_balanced_entries` (deferred) | exactly 2 legs, debits = credits = amount, or the whole transaction rolls back (`LC001`) |
+
+Outside a posting: a top-level `UPDATE accounts SET balance_paise …` hits `accounts_guard_balance` at depth 1 (`LC006`; the app role is stopped earlier by privileges, `42501`). UPDATE/DELETE/TRUNCATE on `transactions`, `journal_entries` and `audit_logs` hit `ledger_reject_modification` (`LC003`; again `42501` first for the app role).
+
+**Why triggers and not Java only?** Java checks give clean error codes; the triggers make the rules hold for *every* writer: a bug, a forgotten code path, SQL injection, or a person with a SQL console. **Why deferred?** Legs arrive one row at a time, so the posting is briefly incomplete inside the transaction; the completeness check must run when all rows are present, at COMMIT.
+
+**Only `LedgerPostingService` writes financial tables.** `LedgerRepository`'s insert and lock methods are package-private and called only by the posting service; `FinancialWritePathTest` scans the sources and fails if any other class contains SQL that writes `transactions`, `journal_entries` or `balance_paise`.
+
+**Tests (all real PostgreSQL):** `LedgerDatabaseRulesIT` (Scenario D, empty/single-leg/late-appended postings, third leg, half amounts, unrelated account, swapped directions, every LC004 mapping, reversal mirror, `23514` overdraft, `42501`/`LC006` balance protection, global sum 0), `AppendOnlyIT` (Scenario E: `42501` for the app role, `LC003` for the owner), `AccountStatusDbIT` (`LC009` for every type on FROZEN/CLOSED, freeze-vs-posting in both orders), `GrantMatrixIT`, `AuditActionContractIT`, `LedgerPostingServiceIT`, `DepositIT`. The C6.3a account-integrity cases (`AccountIntegrityIT` in the plan) were already covered on Day 2 by `AccountDatabaseRulesIT`.
 
 ## Migration plan
 
@@ -123,6 +148,8 @@ Every migration ends with explicit `GRANT ... TO ${appRole}`. **Never edit an ap
 
 ## Error codes raised by the database
 
+Translated by `LedgerExceptionTranslator` after the transaction has ended. Codes that mean "the application has a bug" become `LedgerIntegrityException` → generic 500 `INTERNAL_ERROR` (full cause in the log only).
+
 | SQLSTATE | Meaning | API result |
 |---|---|---|
 | LC001 | wrong number of legs or unbalanced at COMMIT | 500 |
@@ -135,6 +162,7 @@ Every migration ends with explicit `GRANT ... TO ${appRole}`. **Never edit an ap
 | LC008 | account integrity (SYSTEM account / owner rules) | 500 (the service checks first: 422 `SYSTEM_ACCOUNT_IMMUTABLE` / `USER_NOT_ELIGIBLE`) |
 | LC009 | account not ACTIVE | 422 `ACCOUNT_NOT_ACTIVE` |
 | 23505 on `reverses_transaction_id` | already reversed | 409 `ALREADY_REVERSED` |
+| 23505 on `transactions_idempotency_key_uq` | second posting with the same `Idempotency-Key` | 409 `DUPLICATE_POSTING` (Day 3–4; Day 5 replays instead) |
 | 23514 on balance CHECK | overdraft past the app check | 422 `INSUFFICIENT_FUNDS` |
 
 **Known limitation:** a superuser can disable triggers (`session_replication_role = replica`) and bypass every rule. The app never connects as a superuser, and the Day 6 balance check detects the drift.
