@@ -19,7 +19,7 @@
 | 1 | Architecture & foundation | ✅ Complete | 2026-12-14 | `./mvnw verify`: 40 unit + 6 IT, 0 failures; local run health UP |
 | 2 | Auth & accounts | ✅ Complete | 2026-12-15 | `./mvnw verify`: 49 unit + 52 IT, 0 failures; local run register/login/account via curl |
 | 3 | Ledger & immutable journal | ✅ Complete | 2026-12-16 | `./mvnw verify`: 67 unit + 103 IT, 0 failures; local run applied V3/V4 on the existing Compose volume |
-| 4 | Transfers & locking | ⬜ | | |
+| 4 | Transfers & locking | ✅ Complete | 2026-12-17 | `./mvnw verify`: 67 unit + 123 IT, 0 failures; `ConcurrentMoneyMovementIT` 5 separate runs in a row, all green |
 | 5 | Idempotency & failures | ⬜ | | |
 | 6 | Reversals, audit, balance checks | ⬜ | | |
 | 7 | Reconciliation | ⬜ | | |
@@ -60,10 +60,16 @@ Status legend: ⬜ Not started · 🟨 In progress · ✅ Complete (all acceptan
 - `GlobalExceptionHandler` fix: method-parameter validation (`HandlerMethodValidationException`) now returns `VALIDATION_FAILED` with field errors, and every framework error gets `code` + `traceId` (hooked at `createResponseEntity`). Found by `DepositIT`.
 - Tests: `LedgerDatabaseRulesIT` (20), `AccountStatusDbIT` (5), `AppendOnlyIT` (6), `GrantMatrixIT` (3), `AuditActionContractIT` (2), `LedgerPostingServiceIT` (6), `DepositIT` (8), unit `LedgerExceptionTranslatorTest` (12), `PostingRequestTest` (2), `TransactionReferenceGeneratorTest` (2), `FinancialWritePathTest` (2); `AccountIT`, `AdminBootstrapIT`, `ApplicationContextIT` extended.
 
+### Day 4
+- `transaction` module: `TransferRequest` (destination by id **or** account number, exactly one; `@AssertTrue`), `WithdrawalRequest`, `TransferService` / `WithdrawalService` (`@Transactional`, C9 steps 1, 2, 4, 6), `TransferFacade` (not transactional; audits pre-lock rejections and failures after the rollback), `MoneyMovementController` (`POST /transfers`, `POST /withdrawals`, ROLE_USER, `Idempotency-Key` required and stored), `TransactionHistoryService` / `TransactionHistoryController` (`GET /accounts/{id}/transactions` with per-account direction and counterparty, `GET /admin/transactions` filtered by type, account and `[from, to)`).
+- `ledger`: `PostingWorkflow` (shared C9 halves: `postAndAudit` inside the transaction, `afterFailure` after it), `PostingResult` (replaces Day 3's `DepositResult`; `toResponse()` → 201 + Location or 422), history and admin-search queries in `LedgerRepository`; `DepositService` refactored onto `PostingWorkflow`. New code `SAME_ACCOUNT`.
+- `common.web.IdempotencyKey` (header name + pattern shared by every money-moving controller). `AccountRepository.findByAccountNumber`. URL rule: `POST /transfers`, `/withdrawals` → ROLE_USER.
+- Tests: `TransferIT` (12), `ConcurrentMoneyMovementIT` (7: Scenario B ×5 via `@RepeatedTest`, 50-thread stress, 100 opposite-direction transfers), `AuditOnRollbackIT` (1).
+
 ## Pending / Carried Over
 - None from Day 1 or Day 2.
 - **Day 5:** a repeated `Idempotency-Key` on `POST /admin/deposits` currently returns 409 `DUPLICATE_POSTING` (the `transactions` UNIQUE constraint). Day 5 adds `idempotency_records` and replays the original 201 instead.
-- **Day 4:** `TransferFacade` / `WithdrawalService` reuse the `DepositService` shape; `GET /accounts/{id}/transactions` and `GET /admin/transactions` are still to do.
+- **Day 5:** add the deadlock/serialization retry loop (`40P01`/`40001`, max 3, backoff + jitter) to `TransferFacade`, and map `55P03` to 503 `LOCK_TIMEOUT`. Transfers and withdrawals have the same 409 `DUPLICATE_POSTING` behaviour as deposits until idempotency replay exists.
 - `audit_logs.ip_address` is not filled in yet (column exists).
 - Git: initialised on 2026-12-14 (branch `main`, public GitHub repo); `01-roles.sh` and `mvnw` committed with the executable bit.
 
@@ -100,6 +106,7 @@ Status legend: ⬜ Not started · 🟨 In progress · ✅ Complete (all acceptan
 | 2026-12-15 | D18 account status lifecycle (CLOSED final, needs zero balance) | Plan gave statuses but no transitions |
 | 2026-12-15 | Integrity trigger in V2; JWT secret must be Base64 ≥ 32 bytes; BCrypt 12 (4 in tests); no class-level `@Validated` on controllers | See `docs/DECISIONS.md` → Day 2 |
 | 2026-12-16 | JDBC read models (no JPA ledger entities); 10-char references; 409 `DUPLICATE_POSTING` until Day 5; `GET /transactions/{id}` on Day 3; audit `MANDATORY`; method-validation errors → `VALIDATION_FAILED` | See `docs/DECISIONS.md` → Day 3 |
+| 2026-12-17 | Shared `PostingWorkflow`; one `TransferFacade` for transfers and withdrawals; not-owner is 404 and not audited; admins can't transfer/withdraw; `GET /admin/transactions` built on Day 4 | See `docs/DECISIONS.md` → Day 4 |
 
 ## Test Results (actual)
 | Date | Command | Result | Notes |
@@ -117,7 +124,9 @@ Status legend: ⬜ Not started · 🟨 In progress · ✅ Complete (all acceptan
 | 2026-12-16 | `./mvnw -B verify` (first run) | ❌ 1 failure | `DepositIT.invalidRequestsAreRejectedWith400`: a bad `Idempotency-Key` returned a 400 without `code`/`traceId`. Cause: for method-parameter validation Spring passes a null body to `handleExceptionInternal`, so the Day 1 override never saw a ProblemDetail. Fixed by hooking `createResponseEntity` and mapping `HandlerMethodValidationException` to `VALIDATION_FAILED`. |
 | 2026-12-16 | `./mvnw -B verify` (in `backend/`) | ✅ BUILD SUCCESS | Surefire 67 (MoneyTest 34, GlobalExceptionHandlerTest 6, JwtPropertiesTest 6, JwtServiceTest 3, LedgerExceptionTranslatorTest 12, FinancialWritePathTest 2, PostingRequestTest 2, TransactionReferenceGeneratorTest 2). Failsafe 103 (AccountDatabaseRulesIT 10, AccountIT 16, ApplicationContextIT 7, AuditActionContractIT 2, AdminBootstrapIT 4, AuthIT 14, AccountStatusDbIT 5, AppendOnlyIT 6, DepositIT 8, GrantMatrixIT 3, LedgerDatabaseRulesIT 20, LedgerPostingServiceIT 6, OpenApiIT 2), 0 failures, Testcontainers `postgres:16-alpine`, Docker 29.7.2. |
 | 2026-12-16 | `spring-boot:run` (local) on the existing Day 2 Compose volume | ✅ | Flyway applied V3 (create ledger) and V4 (create audit logs) on top of V1/V2; health UP (db, redis); `pg_stat_activity`: only `ledgercore_app`; `ADMIN_BOOTSTRAPPED` audit row written; USER → `POST /admin/deposits` 403. The admin deposit happy path was not repeated by hand: the first login raced the bootstrap runner (health is UP before `ApplicationRunner`s finish). It is covered end-to-end by `DepositIT`. |
-
+| 2026-12-17 | `./mvnw -B verify` (first run) | ❌ 1 error | `AuditOnRollbackIT`: stubbing `AuditService.record` threw `IllegalTransactionStateException`. Cause: `@MockitoSpyBean` injects the `@Transactional` proxy *around* the spy, so the stubbing call went through propagation `MANDATORY`. Fixed in the test by stubbing `AopTestUtils.getUltimateTargetObject(audit)`. All concurrency and API tests passed on this first run. |
+| 2026-12-17 | `./mvnw -B verify` (in `backend/`) | ✅ BUILD SUCCESS | Surefire 67 (unchanged). Failsafe 123: Day 3's 103 + `TransferIT` 12, `ConcurrentMoneyMovementIT` 7, `AuditOnRollbackIT` 1; 0 failures. |
+| 2026-12-17 | `./mvnw -B verify -Dtest=none -Dit.test=ConcurrentMoneyMovementIT`, 5 separate runs in a row | ✅ 5/5 | 7 tests per run (Scenario B ×5, 50-thread stress, 100 opposite transfers), each run ≈ 30 s incl. container start; 0 failures, no deadlock or lock-timeout errors. |
 ## Requirements Traceability (completed on Day 10)
 | Requirement | Implementation (class / migration) | Test |
 |---|---|---|

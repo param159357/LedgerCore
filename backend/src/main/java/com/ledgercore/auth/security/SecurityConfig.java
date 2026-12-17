@@ -69,6 +69,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         // Customer accounts belong to USERs only (D5; the DB trigger enforces the same).
                         .requestMatchers("/api/v1/accounts", "/api/v1/accounts/**").hasRole("USER")
+                        // Moving a customer's own money is a USER action; admins only deposit (and, Day 6, reverse).
+                        .requestMatchers(HttpMethod.POST, "/api/v1/transfers", "/api/v1/withdrawals").hasRole("USER")
                         .requestMatchers("/api/v1/**").authenticated()
                         // metrics / prometheus: operators only until Day 10 decides on scraping.
                         .requestMatchers("/actuator/**").hasRole("ADMIN")

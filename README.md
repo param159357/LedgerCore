@@ -8,7 +8,7 @@ The master plan is [`LEDGERCORE_MASTER_PLAN_FINAL.md`](LEDGERCORE_MASTER_PLAN_FI
 
 ## Status
 
-Day 3 of 10: double-entry ledger and immutable journal. Users register and log in (BCrypt + HS256 JWT) and open INR accounts; admins fund them through `POST /api/v1/admin/deposits`. Every posting is two journal legs that PostgreSQL itself validates (exactly two balanced legs, correct accounts per type, ACTIVE accounts only), the balance projection is maintained by a database trigger, and `transactions`, `journal_entries` and `audit_logs` are append-only. Transfers and withdrawals arrive on Day 4.
+Day 4 of 10: transfers, withdrawals and row-level locking. Users register, open INR accounts, transfer to any customer account (by id or account number), withdraw, and read their account statements; admins fund accounts and search all transactions. Every posting locks its accounts in id order (`SELECT … FOR UPDATE`), is two journal legs validated by PostgreSQL itself, and moves balances only through a database trigger; concurrent withdrawals can't overspend and opposite transfers can't deadlock. Idempotent replays and retries arrive on Day 5.
 
 ## Stack
 

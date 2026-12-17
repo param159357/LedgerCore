@@ -15,6 +15,8 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
 
     Optional<Account> findBySystemCode(String systemCode);
 
+    Optional<Account> findByAccountNumber(String accountNumber);
+
     /** Admin listing; a null filter means "any". */
     @Query("""
             SELECT a FROM Account a

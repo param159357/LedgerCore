@@ -1,6 +1,6 @@
-# LedgerCore — Concurrency (first draft, Day 1)
+# LedgerCore — Concurrency
 
-> First draft from master plan C5 and C7. Days 4 and 5 implement it, prove it with Testcontainers tests, and update this document with the real results.
+> Locking (Day 4) is implemented and proven on real PostgreSQL. Retries and idempotency under concurrency follow on Day 5.
 
 ## The problem
 
@@ -21,6 +21,31 @@ Without locking, both requests read ₹10,000, both pass the balance check, and 
 - The second request waits on the row lock until the first commits, then reads the **new** balance and is rejected cleanly (`422 INSUFFICIENT_FUNDS`).
 - Backstop: `CHECK (allow_negative OR balance_paise >= 0)` fails with `23514` if the application check were ever wrong.
 - **Why not SERIALIZABLE?** Also correct, but conflicting transactions abort with `40001` and must be retried. Pessimistic locks make the hot path wait instead of fail, so behaviour is deterministic. Taught on Day 4.
+
+## Timeline: two ₹7,000 withdrawals from ₹10,000 (Scenario B)
+
+```mermaid
+sequenceDiagram
+    participant T1 as Withdrawal 1
+    participant DB as PostgreSQL
+    participant T2 as Withdrawal 2
+    T1->>DB: BEGIN; SELECT … WHERE id IN (acct, SYS_PAYOUT) ORDER BY id FOR UPDATE
+    DB-->>T1: rows locked, balance = 1,000,000
+    T2->>DB: BEGIN; SELECT … ORDER BY id FOR UPDATE
+    Note over T2,DB: blocks on acct's row lock (waits, doesn't fail)
+    T1->>DB: 1,000,000 − 700,000 ≥ 0 → INSERT transaction + DEBIT/CREDIT legs
+    Note over DB: trigger sets balance = 300,000
+    T1->>DB: audit TRANSACTION_POSTED; COMMIT
+    DB-->>T1: 201
+    DB-->>T2: lock granted; row re-read: balance = 300,000
+    T2->>DB: 300,000 − 700,000 < 0 → Rejected(INSUFFICIENT_FUNDS)
+    T2->>DB: audit TRANSACTION_REJECTED; COMMIT
+    DB-->>T2: 422
+```
+
+Without the lock, both would read 1,000,000 ("check-then-act"), both would pass the check, and the second update would be lost. Under READ COMMITTED, a row read with `FOR UPDATE` after waiting is the **latest committed** version, which is why T2 sees 300,000. If the application check were ever wrong, the `CHECK (allow_negative OR balance_paise >= 0)` on the trigger's update would still fail the second posting with `23514`.
+
+**Why `FOR UPDATE` and not `@Version`?** Optimistic locking would let both read, then fail one at write time with a conflict the client must retry. For a hot balance row that means many retries, and the read-then-check still happens on stale data until the write. Pessimistic locking makes the second request simply wait and then decide on the true balance.
 
 ## Lock ordering prevents deadlocks (C5)
 
@@ -55,12 +80,14 @@ Second permanent guard: `UNIQUE (initiated_by_user_id, idempotency_key)` on `tra
 
 Every deposit locks `SYS_FUNDING` and every withdrawal locks `SYS_PAYOUT`, so these run one at a time on one row each. Correctness is unaffected; throughput is measured on Day 10. Possible later mitigations (not built): several funding/payout sub-accounts, or deriving system balances from the journal.
 
-## Tests that will prove this
+## Tests that prove this
 
 | Test | Day | Proves |
 |---|---|---|
-| `ConcurrentWithdrawalIT` | 4 | 2 × ₹7,000 on ₹10,000 → exactly one succeeds; balance ≥ 0 (start gate with `CountDownLatch`, repeated) |
-| opposite-direction transfer test | 4–5 | A→B and B→A in parallel → no deadlock, totals conserved |
+| `ConcurrentMoneyMovementIT.twoConcurrentWithdrawalsCannotOverspend` ✅ | 4 | 2 × ₹7,000 on ₹10,000 → exactly one 201 and one `INSUFFICIENT_FUNDS`; balance 300,000 = journal sum (`CountDownLatch` start gate, `@RepeatedTest(5)`; class run 5 times in a row) |
+| `ConcurrentMoneyMovementIT.fiftyConcurrentWithdrawalsDrainTheAccountExactly` ✅ | 4 | 50 × ₹500 on ₹10,000 → exactly 20 succeed, balance 0, global sum 0 |
+| `ConcurrentMoneyMovementIT.oppositeDirectionTransfersNeverDeadlockAndConserveMoney` ✅ | 4 | 100 concurrent A→B / B→A → all succeed, no `40P01`, A + B unchanged |
+| `AuditOnRollbackIT` ✅ | 4 | failure after the journal insert → nothing persisted; `TRANSACTION_FAILED` audited in its own transaction |
 | `IdempotencyConcurrencyIT` | 5 | 20 concurrent same-key requests → one transaction; lock timeout → 409 |
 | `BalanceCheckSnapshotIT` | 6 | check during 20 concurrent transfers → 0 false discrepancies |
 

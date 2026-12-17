@@ -2,7 +2,9 @@ package com.ledgercore.ledger;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -145,6 +147,83 @@ public class LedgerRepository {
                 .single();
     }
 
+    /**
+     * One account's history, newest first: one row per journal leg on that account, so the direction
+     * is the account's own side (DEBIT = money out, CREDIT = money in). Uses the
+     * {@code (account_id, created_at)} index.
+     */
+    public List<AccountHistoryEntry> findAccountHistory(UUID accountId, int limit, long offset) {
+        return jdbc.sql("""
+                        SELECT t.id, t.reference, t.type, e.direction, e.amount_paise,
+                               CASE e.direction WHEN 'DEBIT' THEN t.destination_account_id
+                                                ELSE t.source_account_id END AS counterparty,
+                               t.description, e.created_at
+                        FROM journal_entries e
+                        JOIN transactions t ON t.id = e.transaction_id
+                        WHERE e.account_id = :account
+                        ORDER BY e.created_at DESC, e.id
+                        LIMIT :limit OFFSET :offset
+                        """)
+                .param("account", accountId)
+                .param("limit", limit)
+                .param("offset", offset)
+                .query((rs, n) -> new AccountHistoryEntry(
+                        rs.getObject("id", UUID.class),
+                        rs.getString("reference"),
+                        TransactionType.valueOf(rs.getString("type")),
+                        EntryDirection.valueOf(rs.getString("direction")),
+                        rs.getLong("amount_paise"),
+                        rs.getObject("counterparty", UUID.class),
+                        rs.getString("description"),
+                        instant(rs, "created_at")))
+                .list();
+    }
+
+    public long countAccountHistory(UUID accountId) {
+        return jdbc.sql("SELECT count(*) FROM journal_entries WHERE account_id = :account")
+                .param("account", accountId)
+                .query(Long.class)
+                .single();
+    }
+
+    /** Admin search; every filter is optional ({@code null} = any). {@code to} is exclusive. */
+    public List<TransactionView> searchTransactions(TransactionType type, UUID accountId, Instant from, Instant to,
+                                                    int limit, long offset) {
+        return jdbc.sql("SELECT " + TRANSACTION_COLUMNS + " FROM transactions WHERE " + SEARCH_FILTER
+                        + " ORDER BY created_at DESC, id LIMIT :limit OFFSET :offset")
+                .params(searchParams(type, accountId, from, to))
+                .param("limit", limit)
+                .param("offset", offset)
+                .query(LedgerRepository::mapTransaction)
+                .list();
+    }
+
+    public long countTransactions(TransactionType type, UUID accountId, Instant from, Instant to) {
+        return jdbc.sql("SELECT count(*) FROM transactions WHERE " + SEARCH_FILTER)
+                .params(searchParams(type, accountId, from, to))
+                .query(Long.class)
+                .single();
+    }
+
+    // CASTs give PostgreSQL a type for parameters that may be NULL.
+    private static final String SEARCH_FILTER = """
+            (CAST(:type AS varchar) IS NULL OR type = CAST(:type AS varchar))
+              AND (CAST(:account AS uuid) IS NULL
+                   OR source_account_id = CAST(:account AS uuid) OR destination_account_id = CAST(:account AS uuid))
+              AND (CAST(:from AS timestamptz) IS NULL OR created_at >= CAST(:from AS timestamptz))
+              AND (CAST(:to AS timestamptz) IS NULL OR created_at < CAST(:to AS timestamptz))
+            """;
+
+    private static java.util.Map<String, Object> searchParams(TransactionType type, UUID accountId, Instant from,
+                                                              Instant to) {
+        java.util.Map<String, Object> params = new java.util.HashMap<>();
+        params.put("type", type == null ? null : type.name());
+        params.put("account", accountId);
+        params.put("from", from == null ? null : from.atOffset(ZoneOffset.UTC));
+        params.put("to", to == null ? null : to.atOffset(ZoneOffset.UTC));
+        return params;
+    }
+
     private static TransactionView mapTransaction(ResultSet rs, int rowNum) throws SQLException {
         return new TransactionView(
                 rs.getObject("id", UUID.class),
@@ -161,7 +240,7 @@ public class LedgerRepository {
                 instant(rs, "created_at"));
     }
 
-    private static java.time.Instant instant(ResultSet rs, String column) throws SQLException {
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
         return rs.getObject(column, OffsetDateTime.class).toInstant();
     }
 }

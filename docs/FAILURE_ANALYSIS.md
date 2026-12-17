@@ -2,7 +2,7 @@
 
 For each of the seven problems in the spec (master plan B1): what goes wrong, which mechanism prevents it, and which test will prove it. Every database guarantee is proven against **real PostgreSQL via Testcontainers**, never with Mockito.
 
-> Status after Day 3: the ledger invariants, append-only history and balance protection are implemented and proven. "✅ Day N" marks what already exists; other tests arrive on the days shown.
+> Status after Day 4: the ledger invariants, append-only history, balance protection, atomic rollback and concurrent overspending are implemented and proven. "✅ Day N" marks what already exists; other tests arrive on the days shown.
 
 ## 1. Server failure during a transfer → incomplete records
 
@@ -10,7 +10,7 @@ For each of the seven problems in the spec (master plan B1): what goes wrong, wh
 - **Prevention:**
   - The whole posting (transaction row, both legs, balance updates, idempotency record, audit, outbox) is **one PostgreSQL transaction**. A crash before COMMIT rolls everything back; PostgreSQL's WAL makes a committed transaction durable.
   - Deferred constraint triggers check at COMMIT that every transaction has exactly two balanced legs (`LC001`) (✅ Day 3).
-- **Proof:** `LedgerDatabaseRulesIT.scenarioD_debitOnlyPostingFailsAtCommit`, `transactionWithZeroEntriesFailsAtCommit`, `singleCreditLegFailsAtCommit` (✅ Day 3); `CrashRecoveryIT` (Day 5, scenario C), `AuditOnRollbackIT` (Day 4).
+- **Proof:** `LedgerDatabaseRulesIT.scenarioD_debitOnlyPostingFailsAtCommit`, `transactionWithZeroEntriesFailsAtCommit`, `singleCreditLegFailsAtCommit` (✅ Day 3); `AuditOnRollbackIT` (✅ Day 4: failure after the journal insert → nothing persisted, `TRANSACTION_FAILED` audited); `CrashRecoveryIT` (Day 5, scenario C).
 
 ## 2. Repeated API requests → duplicate payments
 
@@ -22,7 +22,7 @@ For each of the seven problems in the spec (master plan B1): what goes wrong, wh
 
 - **What goes wrong:** two withdrawals both read the old balance and both succeed.
 - **Prevention:** `SELECT … FOR UPDATE` on all involved accounts in id order (D14, C5); balance check after locking; `CHECK (allow_negative OR balance_paise >= 0)` as a database backstop; `lock_timeout = 5s` (✅ Day 1).
-- **Proof:** `ConcurrentWithdrawalIT` (Day 4, scenario B); `ApplicationContextIT.lockTimeoutIsSetOnEveryPooledConnection` (✅ Day 1).
+- **Proof:** `ConcurrentMoneyMovementIT` (✅ Day 4, Scenario B: 2 × ₹7,000 repeated, 50-thread stress, 100 opposite-direction transfers without deadlock); `ApplicationContextIT.lockTimeoutIsSetOnEveryPooledConnection` (✅ Day 1).
 
 ## 4. Internal records don't match external settlement
 

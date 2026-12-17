@@ -2,7 +2,7 @@
 
 All endpoints are under `/api/v1`, use JSON, and exchange money only as integer **`amountPaise`** (₹1 = 100 paise). Lists are paginated with `page` and `size` (max 100).
 
-> Status after Day 3: the endpoints marked Day 2 and Day 3 are implemented (auth, accounts, admin deposits, `GET /transactions/{id}`). Everything else under `/api/v1` needs a valid bearer token; unknown paths are denied. Other endpoints arrive on the days shown.
+> Status after Day 4: the endpoints marked Day 2–4 are implemented (auth, accounts, deposits, transfers, withdrawals, transaction reads and history). Everything else under `/api/v1` needs a valid bearer token; unknown paths are denied. Other endpoints arrive on the days shown.
 
 **Authentication:** `Authorization: Bearer <accessToken>` from `POST /auth/login`. HS256 JWT with claims `iss=ledgercore`, `sub` (user UUID), `role`, `iat`, `exp` (15 min default). The user identity is always taken from the token, never from the request body or query.
 
@@ -17,16 +17,16 @@ All endpoints are under `/api/v1`, use JSON, and exchange money only as integer 
 | GET | `/accounts` | USER | my accounts | 2 |
 | GET | `/accounts/{id}` | USER (owner) | 404 if not the owner | 2 |
 | GET | `/accounts/{id}/balance` | USER (owner) | from the projection | 2 |
-| GET | `/accounts/{id}/transactions` | USER (owner) | paginated history with direction | 4 |
-| POST | `/transfers` | USER | `Idempotency-Key`; `{sourceAccountId, destinationAccountNumber or destinationAccountId, amountPaise, description}` → 201 | 4–5 |
-| POST | `/withdrawals` | USER | `Idempotency-Key`; debit own account, credit SYS_PAYOUT | 4–5 |
+| GET | `/accounts/{id}/transactions` | USER (owner) | paginated history, newest first, with this account's direction and the counterparty | 4 |
+| POST | `/transfers` | USER | `Idempotency-Key`; `{sourceAccountId, destinationAccountNumber or destinationAccountId, amountPaise, description}` → 201 | 4 (replay: 5) |
+| POST | `/withdrawals` | USER | `Idempotency-Key`; `{accountId, amountPaise, description}`; debit own account, credit SYS_PAYOUT → 201 | 4 (replay: 5) |
 | GET | `/transactions/{id}` | USER (party) / ADMIN | includes journal entries; 404 if not a party | 3 |
 | POST | `/admin/deposits` | ADMIN | `Idempotency-Key`; `{accountId, amountPaise, description}`; fund a customer account from SYS_FUNDING → 201 | 3 (replay: 5) |
 | POST | `/admin/transactions/{id}/reversal` | ADMIN | `Idempotency-Key`; `{reason}`; 409 if already reversed; 422 if a customer balance would go negative | 6 |
 | PATCH | `/admin/accounts/{id}/status` | ADMIN | ACTIVE/FROZEN/CLOSED; SYSTEM accounts → 422 `SYSTEM_ACCOUNT_IMMUTABLE`; CLOSED is final (`ACCOUNT_CLOSED`) and needs balance 0 (`ACCOUNT_BALANCE_NOT_ZERO`); writes an `ACCOUNT_STATUS_CHANGED` audit row (Day 3) | 2 |
 | GET | `/admin/overview` | ADMIN | totals: accounts, users, volume, transactions today, open risk events, last balance check, `failedOutboxEvents` | 6–8 |
 | GET | `/admin/accounts` | ADMIN | filter by status/type | 2 |
-| GET | `/admin/transactions` | ADMIN | filter by type, date range, account | 4 |
+| GET | `/admin/transactions` | ADMIN | filter by `type`, `accountId`, `from` (inclusive), `to` (exclusive, ISO-8601 instants); newest first | 4 |
 | GET | `/admin/audit-logs` | ADMIN | paginated | 6 |
 | POST | `/admin/balance-checks` | ADMIN | run a consistency check now | 6 |
 | GET | `/admin/balance-checks` | ADMIN | report history; `/{id}` for details | 6 |
@@ -143,6 +143,31 @@ GET /api/v1/transactions/{id}               (party USER or ADMIN) → 200 same s
 ```
 
 Every posted deposit writes a `TRANSACTION_POSTED` audit row in the same transaction; rejections write `TRANSACTION_REJECTED`; unexpected failures write `TRANSACTION_FAILED` after the rollback.
+
+## Day 4 examples (implemented)
+
+```http
+POST /api/v1/transfers                      (USER token)
+Idempotency-Key: rent-2026-12
+{"sourceAccountId": "d8bc725c-…", "destinationAccountNumber": "LC5295309860", "amountPaise": 1500000, "description": "Rent"}
+→ 201 same shape as a deposit (type TRANSFER, two entries)
+→ 422 INSUFFICIENT_FUNDS | ACCOUNT_NOT_ACTIVE      found after locking; rejection audited and committed
+→ 422 SAME_ACCOUNT | NOT_A_CUSTOMER_ACCOUNT | AMOUNT_OVER_LIMIT   found before posting; audited afterwards
+→ 404 "Account not found."                  source isn't mine (not audited)
+→ 404 "Destination account not found."
+→ 400 VALIDATION_FAILED                     both or neither destination fields, amount ≤ 0, bad/missing key
+→ 403                                       ADMIN token
+
+POST /api/v1/withdrawals {"accountId": "d8bc725c-…", "amountPaise": 50000}   → 201 (type WITHDRAWAL, destination SYS_PAYOUT)
+
+GET /api/v1/accounts/{id}/transactions?page=0&size=20
+→ 200 {"content": [{"transactionId": "…", "reference": "TXN-…", "type": "TRANSFER", "direction": "DEBIT",
+                    "amountPaise": 1500000, "counterpartyAccountId": "…", "description": "Rent", "createdAt": "…"}, …],
+       "page": 0, "size": 20, "totalElements": 3, "totalPages": 1}
+
+GET /api/v1/admin/transactions?type=TRANSFER&accountId=…&from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z
+→ 200 page of {id, reference, type, amountPaise, currency, sourceAccountId, destinationAccountId, initiatedByUserId, …}
+```
 
 ## Request/response examples (target)
 

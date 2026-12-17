@@ -85,6 +85,16 @@ public class TestData {
         return JsonPath.read(body, "$.accessToken");
     }
 
+    /** Funds an account through the real admin deposit endpoint. */
+    public void deposit(TestUser admin, UUID account, long amountPaise) throws Exception {
+        mockMvc.perform(post("/api/v1/admin/deposits")
+                        .header(HttpHeaders.AUTHORIZATION, admin.bearer())
+                        .header("Idempotency-Key", "fund-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountId\":\"" + account + "\",\"amountPaise\":" + amountPaise + "}"))
+                .andExpect(status().isCreated());
+    }
+
     /** Opens an account for the user through the API and returns its id. */
     public UUID createAccount(TestUser user) throws Exception {
         String body = mockMvc.perform(post("/api/v1/accounts").header(HttpHeaders.AUTHORIZATION, user.bearer()))

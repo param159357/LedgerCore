@@ -8,6 +8,7 @@ public final class LedgerErrorCodes {
     public static final String CURRENCY_MISMATCH = "CURRENCY_MISMATCH";
     public static final String AMOUNT_OVER_LIMIT = "AMOUNT_OVER_LIMIT";
     public static final String NOT_A_CUSTOMER_ACCOUNT = "NOT_A_CUSTOMER_ACCOUNT";
+    public static final String SAME_ACCOUNT = "SAME_ACCOUNT";
     /** LC004 reached the database: an application check is missing (logged at ERROR). */
     public static final String LEDGER_RULE_VIOLATION = "LEDGER_RULE_VIOLATION";
     public static final String ALREADY_REVERSED = "ALREADY_REVERSED";

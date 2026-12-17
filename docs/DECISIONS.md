@@ -97,6 +97,19 @@ Each entry: the decision, why, the trade-off we accept, and what was rejected.
 - **Why:** the plan lists the three statuses but not the transitions. Closing an account with money in it would strand funds that only a migration could move; reopening a closed account breaks the meaning of "closed" in banking.
 - **Trade-off:** a mistaken close can't be undone through the API. Acceptable for v1; a support process would open a new account.
 
+## Day 4 implementation decisions
+
+| Date | Decision | Reason |
+|---|---|---|
+| 2026-12-17 | `PostingWorkflow` holds the two shared halves of C9 (`postAndAudit` inside the transaction, `afterFailure` after it); `PostingResult` replaces `DepositResult` | Deposits, transfers and withdrawals (and reversals on Day 6) audit and translate errors identically; one implementation, one set of tests. |
+| 2026-12-17 | One `TransferFacade` with `transfer()` and `withdraw()`, calling two separate `@Transactional` services | The plan names `TransferFacade` and puts the Day 5 retry loop there; a withdrawal is a transfer to `SYS_PAYOUT`, so one facade keeps the retry in one place. The services are separate beans so every call goes through a proxy. |
+| 2026-12-17 | Source not owned → 404, **not** audited (the plan's Day 4 task list calls "not the owner" a thrown rejection) | C9 says `ResourceNotFoundException` isn't audited, and D11 says not-yours must look exactly like doesn't-exist. Business-rule 422s (same account, over the limit, system destination) are audited. |
+| 2026-12-17 | `POST /transfers` and `/withdrawals` require ROLE_USER | Admins have no customer accounts (D5, `LC008`); a 403 is clearer than a 404 from the ownership check. |
+| 2026-12-17 | Destination by id **or** account number, exactly one (`@AssertTrue`) → 400 otherwise | C8 allows either; accepting both would make it ambiguous which one wins. |
+| 2026-12-17 | `GET /admin/transactions` implemented on Day 4 | API table lists it for Day 4; same JDBC read model, filters cast in SQL so NULL means "any". |
+| 2026-12-17 | Account history is read from `journal_entries` joined to `transactions` | One row per leg on that account gives the account's own direction for free and uses the `(account_id, created_at)` index. |
+| 2026-12-17 | `AuditOnRollbackIT` injects the failure by making the `TRANSACTION_POSTED` audit write throw (`@MockitoSpyBean`) | It runs after both legs and the balance updates, inside the same transaction: the latest possible point before COMMIT. No test-only hook in production code. |
+
 ## Day 3 implementation decisions
 
 | Date | Decision | Reason |
